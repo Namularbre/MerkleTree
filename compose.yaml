@@ -1,0 +1,13 @@
+﻿services:
+  merkletree.api:
+    image: merkletree.api
+    build:
+      context: .
+      dockerfile: MerkleTree.Api/Dockerfile
+
+  merkletree.api-1:
+    image: merkletree.api-1
+    build:
+      context: .
+      dockerfile: MerkleTree.Api/Dockerfile
+
