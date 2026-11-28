@@ -19,13 +19,31 @@ public sealed class TreeHeadSigner : IDisposable
     public const int PrivateKeySize = 32;
 
     /// <summary>Size in bytes of a root hash (SHA-256).</summary>
-    public const int RootHashSize = 32;
+    public const int RootHashSize = SHA256.HashSizeInBytes;
 
     /// <summary>Version byte of the signed payload format, so the encoding can evolve without ambiguity.</summary>
     private const byte PayloadVersion = 0x01;
 
+    /// <summary>Size in bytes of the version field of the payload.</summary>
+    private const int VersionSize = sizeof(byte);
+
+    /// <summary>Size in bytes of the tree size field of the payload (Int64, big-endian).</summary>
+    private const int TreeSizeSize = sizeof(long);
+
+    /// <summary>Size in bytes of the timestamp field of the payload (Unix time in milliseconds, Int64, big-endian).</summary>
+    private const int TimestampSize = sizeof(long);
+
+    /// <summary>Offset of the tree size field in the payload.</summary>
+    private const int TreeSizeOffset = VersionSize;
+
+    /// <summary>Offset of the timestamp field in the payload.</summary>
+    private const int TimestampOffset = TreeSizeOffset + TreeSizeSize;
+
+    /// <summary>Offset of the root hash field in the payload.</summary>
+    private const int RootHashOffset = TimestampOffset + TimestampSize;
+
     /// <summary>Size in bytes of the signed payload: version (1) + tree size (8) + timestamp (8) + root hash (32).</summary>
-    private const int PayloadSize = 1 + sizeof(long) + sizeof(long) + RootHashSize;
+    private const int PayloadSize = RootHashOffset + RootHashSize;
 
     private static readonly SignatureAlgorithm Algorithm = SignatureAlgorithm.Ed25519;
 
@@ -150,9 +168,9 @@ public sealed class TreeHeadSigner : IDisposable
     {
         byte[] payload = new byte[PayloadSize];
         payload[0] = PayloadVersion;
-        BinaryPrimitives.WriteInt64BigEndian(payload.AsSpan(1, sizeof(long)), treeSize);
-        BinaryPrimitives.WriteInt64BigEndian(payload.AsSpan(1 + sizeof(long), sizeof(long)), timestamp.ToUnixTimeMilliseconds());
-        rootHash.CopyTo(payload.AsSpan(1 + 2 * sizeof(long)));
+        BinaryPrimitives.WriteInt64BigEndian(payload.AsSpan(TreeSizeOffset, TreeSizeSize), treeSize);
+        BinaryPrimitives.WriteInt64BigEndian(payload.AsSpan(TimestampOffset, TimestampSize), timestamp.ToUnixTimeMilliseconds());
+        rootHash.CopyTo(payload.AsSpan(RootHashOffset, RootHashSize));
         return payload;
     }
 }

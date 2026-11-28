@@ -7,10 +7,10 @@ public class MerkleHasherTests
     /// <summary>
     /// Leaf inputs of the official Certificate Transparency test vectors
     /// (LeafInputs() in https://github.com/transparency-dev/merkle/blob/main/testonly/constants.go).
-    /// All are ASCII, so the UTF-8 encoding
-    /// done by <see cref="MerkleHasher.LeafHash"/> yields exactly the reference bytes.
+    /// All are ASCII, so the UTF-8 encoding done by <see cref="MerkleHasher.LeafHash(string)"/>
+    /// yields exactly the reference bytes.
     /// </summary>
-    private static readonly string[] CtLeaves =
+    private static readonly string[] CtInputs =
     [
         "",
         "\0",
@@ -22,8 +22,11 @@ public class MerkleHasherTests
         "`abcdefghijklmno",
     ];
 
+    /// <summary>The leaf hashes of <see cref="CtInputs"/>, which is what <see cref="MerkleHasher.SubtreeHash"/> takes.</summary>
+    private static readonly byte[][] CtLeafHashes = CtInputs.Select(MerkleHasher.LeafHash).ToArray();
+
     /// <summary>
-    /// Expected root hashes for the first n leaves of <see cref="CtLeaves"/>, n = 0..8
+    /// Expected root hashes for the first n leaves of <see cref="CtInputs"/>, n = 0..8
     /// (RootHashes() in the same file, indexed by tree size starting from the empty tree).
     /// </summary>
     public static TheoryData<int, string> CtRoots => new()
@@ -41,13 +44,15 @@ public class MerkleHasherTests
 
     private static string Hex(byte[] bytes) => Convert.ToHexStringLower(bytes);
 
+    private static byte[][] CloneLeaves() => CtLeafHashes.Select(h => (byte[])h.Clone()).ToArray();
+
     // ---------- Official vectors ----------
 
     [Theory]
     [MemberData(nameof(CtRoots))]
     public void SubtreeHash_MatchesCertificateTransparencyRoots(int n, string expectedRoot)
     {
-        byte[] root = MerkleHasher.SubtreeHash(CtLeaves, 0, n);
+        byte[] root = MerkleHasher.SubtreeHash(CtLeafHashes, 0, n);
 
         Assert.Equal(expectedRoot, Hex(root));
     }
@@ -61,38 +66,56 @@ public class MerkleHasherTests
     }
 
     [Fact]
-    public void SubtreeHash_SingleLeaf_IsLeafHash()
+    public void SubtreeHash_SingleLeaf_IsTheLeafHashItself()
     {
-        string[] logs = ["hello"];
+        byte[][] leaves = [MerkleHasher.LeafHash("hello")];
 
-        Assert.Equal(MerkleHasher.LeafHash("hello"), MerkleHasher.SubtreeHash(logs, 0, 1));
+        Assert.Equal(leaves[0], MerkleHasher.SubtreeHash(leaves, 0, 1));
+    }
+
+    [Fact]
+    public void SubtreeHash_SingleLeaf_ReturnsACopy()
+    {
+        byte[][] leaves = CloneLeaves();
+
+        byte[] root = MerkleHasher.SubtreeHash(leaves, 3, 1);
+        root[0] ^= 0xFF;
+
+        Assert.Equal(CtLeafHashes[3], leaves[3]);
     }
 
     // ---------- LeafHash / NodeHash ----------
 
     [Fact]
-    public void LeafHash_PrependsZeroByte()
+    public void LeafHash_PrependsLeafPrefix()
     {
-        byte[] expected = SHA256.HashData([0x00, (byte)'a', (byte)'b']);
+        byte[] expected = SHA256.HashData([MerkleHasher.LeafPrefix, (byte)'a', (byte)'b']);
 
-        Assert.Equal(expected, MerkleHasher.LeafHash("ab"));
+        Assert.Equal(expected, MerkleHasher.LeafHash("ab"u8));
     }
 
     [Fact]
-    public void LeafHash_EncodesInUtf8()
+    public void LeafHash_EmptyData_IsHashOfPrefixOnly()
+    {
+        Assert.Equal(SHA256.HashData([MerkleHasher.LeafPrefix]), MerkleHasher.LeafHash(ReadOnlySpan<byte>.Empty));
+    }
+
+    [Fact]
+    public void LeafHash_StringOverload_EncodesInUtf8()
     {
         // "é" is 0xC3 0xA9 in UTF-8.
-        byte[] expected = SHA256.HashData([0x00, 0xC3, 0xA9]);
+        byte[] expected = SHA256.HashData([MerkleHasher.LeafPrefix, 0xC3, 0xA9]);
 
         Assert.Equal(expected, MerkleHasher.LeafHash("é"));
+        Assert.Equal(MerkleHasher.LeafHash([0xC3, 0xA9]), MerkleHasher.LeafHash("é"));
     }
 
     [Fact]
-    public void NodeHash_PrependsOneByteAndConcatenatesChildren()
+    public void NodeHash_PrependsNodePrefixAndConcatenatesChildren()
     {
         byte[] left = [1, 2, 3];
         byte[] right = [4, 5];
-        byte[] expected = SHA256.HashData([0x01, 1, 2, 3, 4, 5]);
+        byte[] expected = SHA256.HashData([MerkleHasher.NodePrefix, 1, 2, 3, 4, 5]);
 
         Assert.Equal(expected, MerkleHasher.NodeHash(left, right));
     }
@@ -112,17 +135,17 @@ public class MerkleHasherTests
         // The same bytes hashed as a leaf and as a node must not collide.
         byte[] a = MerkleHasher.LeafHash("a");
         byte[] b = MerkleHasher.LeafHash("b");
-        byte[] node = MerkleHasher.NodeHash(a, b);
 
-        Assert.NotEqual(node, SHA256.HashData([0x00, .. a, .. b]));
+        Assert.NotEqual(MerkleHasher.NodeHash(a, b), MerkleHasher.LeafHash([.. a, .. b]));
     }
 
     [Fact]
     public void Hashes_Are32BytesLong()
     {
-        Assert.Equal(32, MerkleHasher.LeafHash("x").Length);
-        Assert.Equal(32, MerkleHasher.NodeHash(new byte[32], new byte[32]).Length);
-        Assert.Equal(32, MerkleHasher.SubtreeHash(CtLeaves, 0, 5).Length);
+        Assert.Equal(MerkleHasher.HashSize, 32);
+        Assert.Equal(MerkleHasher.HashSize, MerkleHasher.LeafHash("x").Length);
+        Assert.Equal(MerkleHasher.HashSize, MerkleHasher.NodeHash(new byte[32], new byte[32]).Length);
+        Assert.Equal(MerkleHasher.HashSize, MerkleHasher.SubtreeHash(CtLeafHashes, 0, 5).Length);
     }
 
     // ---------- Ranges ----------
@@ -130,9 +153,9 @@ public class MerkleHasherTests
     [Fact]
     public void SubtreeHash_TwoLeafRange_IsNodeOfTheTwoLeaves()
     {
-        byte[] expected = MerkleHasher.NodeHash(MerkleHasher.LeafHash(CtLeaves[2]), MerkleHasher.LeafHash(CtLeaves[3]));
+        byte[] expected = MerkleHasher.NodeHash(CtLeafHashes[2], CtLeafHashes[3]);
 
-        Assert.Equal(expected, MerkleHasher.SubtreeHash(CtLeaves, 2, 2));
+        Assert.Equal(expected, MerkleHasher.SubtreeHash(CtLeafHashes, 2, 2));
     }
 
     [Fact]
@@ -140,10 +163,10 @@ public class MerkleHasherTests
     {
         // n = 5 -> k = 4: MTH(0..4) = NodeHash(MTH(0..3), MTH(4)).
         byte[] expected = MerkleHasher.NodeHash(
-            MerkleHasher.SubtreeHash(CtLeaves, 0, 4),
-            MerkleHasher.SubtreeHash(CtLeaves, 4, 1));
+            MerkleHasher.SubtreeHash(CtLeafHashes, 0, 4),
+            MerkleHasher.SubtreeHash(CtLeafHashes, 4, 1));
 
-        Assert.Equal(expected, MerkleHasher.SubtreeHash(CtLeaves, 0, 5));
+        Assert.Equal(expected, MerkleHasher.SubtreeHash(CtLeafHashes, 0, 5));
     }
 
     [Fact]
@@ -151,56 +174,56 @@ public class MerkleHasherTests
     {
         // n = 8 -> k = 4 (strictly smaller than n, not 8).
         byte[] expected = MerkleHasher.NodeHash(
-            MerkleHasher.SubtreeHash(CtLeaves, 0, 4),
-            MerkleHasher.SubtreeHash(CtLeaves, 4, 4));
+            MerkleHasher.SubtreeHash(CtLeafHashes, 0, 4),
+            MerkleHasher.SubtreeHash(CtLeafHashes, 4, 4));
 
-        Assert.Equal(expected, MerkleHasher.SubtreeHash(CtLeaves, 0, 8));
+        Assert.Equal(expected, MerkleHasher.SubtreeHash(CtLeafHashes, 0, 8));
     }
 
     [Fact]
     public void SubtreeHash_AnyRange_EqualsRootOfTheSlice()
     {
-        for (int start = 0; start <= CtLeaves.Length; start++)
-        for (int n = 0; start + n <= CtLeaves.Length; n++)
+        for (int start = 0; start <= CtLeafHashes.Length; start++)
+        for (int n = 0; start + n <= CtLeafHashes.Length; n++)
         {
-            string[] slice = CtLeaves[start..(start + n)];
+            byte[][] slice = CtLeafHashes[start..(start + n)];
 
-            Assert.Equal(MerkleHasher.SubtreeHash(slice, 0, n), MerkleHasher.SubtreeHash(CtLeaves, start, n));
+            Assert.Equal(MerkleHasher.SubtreeHash(slice, 0, n), MerkleHasher.SubtreeHash(CtLeafHashes, start, n));
         }
     }
 
     [Fact]
     public void SubtreeHash_EmptyRangeAtEndOfList_IsAllowed()
     {
-        Assert.Equal(SHA256.HashData([]), MerkleHasher.SubtreeHash(CtLeaves, CtLeaves.Length, 0));
+        Assert.Equal(SHA256.HashData([]), MerkleHasher.SubtreeHash(CtLeafHashes, CtLeafHashes.Length, 0));
     }
 
     [Fact]
     public void SubtreeHash_IgnoresLeavesOutsideTheRange()
     {
-        string[] modified = (string[])CtLeaves.Clone();
-        modified[0] = "changed";
-        modified[7] = "changed";
+        byte[][] modified = CloneLeaves();
+        modified[0] = MerkleHasher.LeafHash("changed");
+        modified[7] = MerkleHasher.LeafHash("changed");
 
-        Assert.Equal(MerkleHasher.SubtreeHash(CtLeaves, 1, 6), MerkleHasher.SubtreeHash(modified, 1, 6));
+        Assert.Equal(MerkleHasher.SubtreeHash(CtLeafHashes, 1, 6), MerkleHasher.SubtreeHash(modified, 1, 6));
     }
 
     [Fact]
     public void SubtreeHash_ChangingOneLeaf_ChangesTheRoot()
     {
-        string[] modified = (string[])CtLeaves.Clone();
-        modified[5] = "tampered";
+        byte[][] modified = CloneLeaves();
+        modified[5] = MerkleHasher.LeafHash("tampered");
 
-        Assert.NotEqual(MerkleHasher.SubtreeHash(CtLeaves, 0, 8), MerkleHasher.SubtreeHash(modified, 0, 8));
+        Assert.NotEqual(MerkleHasher.SubtreeHash(CtLeafHashes, 0, 8), MerkleHasher.SubtreeHash(modified, 0, 8));
     }
 
     [Fact]
     public void SubtreeHash_LeafOrderMatters()
     {
-        string[] swapped = (string[])CtLeaves.Clone();
+        byte[][] swapped = CloneLeaves();
         (swapped[0], swapped[1]) = (swapped[1], swapped[0]);
 
-        Assert.NotEqual(MerkleHasher.SubtreeHash(CtLeaves, 0, 8), MerkleHasher.SubtreeHash(swapped, 0, 8));
+        Assert.NotEqual(MerkleHasher.SubtreeHash(CtLeafHashes, 0, 8), MerkleHasher.SubtreeHash(swapped, 0, 8));
     }
 
     // ---------- Invalid arguments ----------
@@ -208,14 +231,14 @@ public class MerkleHasherTests
     [Fact]
     public void SubtreeHash_NegativeStart_Throws()
     {
-        var ex = Assert.Throws<ArgumentOutOfRangeException>(() => MerkleHasher.SubtreeHash(CtLeaves, -1, 1));
+        var ex = Assert.Throws<ArgumentOutOfRangeException>(() => MerkleHasher.SubtreeHash(CtLeafHashes, -1, 1));
         Assert.Equal("start", ex.ParamName);
     }
 
     [Fact]
     public void SubtreeHash_NegativeCount_Throws()
     {
-        var ex = Assert.Throws<ArgumentOutOfRangeException>(() => MerkleHasher.SubtreeHash(CtLeaves, 0, -1));
+        var ex = Assert.Throws<ArgumentOutOfRangeException>(() => MerkleHasher.SubtreeHash(CtLeafHashes, 0, -1));
         Assert.Equal("numberOfLeavesInRange", ex.ParamName);
     }
 
@@ -226,7 +249,7 @@ public class MerkleHasherTests
     [InlineData(9, 0)]
     public void SubtreeHash_RangePastEndOfList_Throws(int start, int n)
     {
-        var ex = Assert.Throws<ArgumentOutOfRangeException>(() => MerkleHasher.SubtreeHash(CtLeaves, start, n));
+        var ex = Assert.Throws<ArgumentOutOfRangeException>(() => MerkleHasher.SubtreeHash(CtLeafHashes, start, n));
         Assert.Equal("numberOfLeavesInRange", ex.ParamName);
     }
 
@@ -234,14 +257,14 @@ public class MerkleHasherTests
     public void SubtreeHash_HugeArguments_DoNotOverflow()
     {
         // start + n would overflow to a negative int if computed naively.
-        Assert.Throws<ArgumentOutOfRangeException>(() => MerkleHasher.SubtreeHash(CtLeaves, 1, int.MaxValue));
+        Assert.Throws<ArgumentOutOfRangeException>(() => MerkleHasher.SubtreeHash(CtLeafHashes, 1, int.MaxValue));
     }
 
     [Fact]
     public void NullArguments_Throw()
     {
         Assert.Throws<ArgumentNullException>(() => MerkleHasher.SubtreeHash(null!, 0, 0));
-        Assert.Throws<ArgumentNullException>(() => MerkleHasher.LeafHash(null!));
+        Assert.Throws<ArgumentNullException>(() => MerkleHasher.LeafHash((string)null!));
         Assert.Throws<ArgumentNullException>(() => MerkleHasher.NodeHash(null!, []));
         Assert.Throws<ArgumentNullException>(() => MerkleHasher.NodeHash([], null!));
     }

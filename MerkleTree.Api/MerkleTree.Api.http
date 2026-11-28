@@ -1,0 +1,35 @@
+@host = http://localhost:5148
+
+### Health
+GET {{host}}/health
+
+### Append an entry (client_id is optional; resend the same one to retry safely)
+POST {{host}}/v1/entries
+Content-Type: application/json
+
+{
+  "source": "web-1/MyShop.Web",
+  "text": "<134>1 2026-11-28T13:00:00.000Z web-1 MyShop.Web 1 - - Order 42 placed",
+  "client_id": "01a22256-0f9c-7652-acc0-7c583194f1de"
+}
+
+### Latest signed tree head (root hash)
+GET {{host}}/v1/sth
+
+### Signed tree head of a past size
+GET {{host}}/v1/sth/1
+
+### Entries [start, end]
+GET {{host}}/v1/entries?start=0&end=10
+
+### One entry
+GET {{host}}/v1/entries/0
+
+### Inclusion proof, by index (or by leaf_hash=<base64url>), against the current tree
+GET {{host}}/v1/proof/inclusion?index=0
+
+### Consistency proof between two tree sizes
+GET {{host}}/v1/proof/consistency?first=1&second=1
+
+### Public key and algorithms, to verify tree heads
+GET {{host}}/v1/log-info
