@@ -1,61 +1,51 @@
-using Microsoft.AspNetCore.Authentication;
-using Microsoft.AspNetCore.Authentication.JwtBearer;
-using Microsoft.Identity.Web;
-using Microsoft.Identity.Abstractions;
-using Microsoft.Identity.Web.Resource;
+using System.Text.Json;
+using MerkleTree.Api;
+using MerkleTree.Api.Contracts;
+using MerkleTree.Api.Endpoints;
+using MerkleTree.BLL.Services;
+using Scalar.AspNetCore;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// Add services to the container.
-builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
-    .AddMicrosoftIdentityWebApi(builder.Configuration.GetSection("AzureAd"));
-builder.Services.AddAuthorization();
-
-// Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi
+builder.Services.ConfigureHttpJsonOptions(o => o.SerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower);
+builder.Services.AddProblemDetails();
 builder.Services.AddOpenApi();
+builder.Services.AddMerkleLog(builder.Configuration);
+
+// Authentication goes here later, e.g.:
+//   builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(...);
+//   builder.Services.AddAuthorization();
 
 var app = builder.Build();
 
-// Configure the HTTP request pipeline.
+// Build the log now (replays the stored entries, checks the signing key) so that a bad configuration or a
+// damaged store stops the process at startup instead of failing the first request.
+app.Services.GetRequiredService<MerkleLogService>();
+
+app.UseExceptionHandler();
+app.UseStatusCodePages();
+
 if (app.Environment.IsDevelopment())
 {
     app.MapOpenApi();
+    app.MapScalarApiReference();
 }
 
-app.UseHttpsRedirection();
+// /health is the contract of the Kubernetes manifests (liveness and readiness).
+app.MapGet("/health", () => TypedResults.Ok(new HealthResponse(true)))
+    .WithTags("Health")
+    .WithName("GetHealth")
+    .WithSummary("Get the service status (up or down)");
+app.MapGet("/health/live", () => TypedResults.Ok(new HealthResponse(true))).WithTags("Health").ExcludeFromDescription();
+app.MapGet("/health/ready", () => TypedResults.Ok(new HealthResponse(true))).WithTags("Health").ExcludeFromDescription();
 
-var scopeRequiredByApi = app.Configuration["AzureAd:Scopes"] ?? "";
-var summaries = new[]
-{
-    "Freezing", "Bracing", "Chilly", "Cool", "Mild", "Warm", "Balmy", "Hot", "Sweltering", "Scorching"
-};
+MerkleLogRouteGroups api = app.MapMerkleLogApi();
 
-app.MapGet("/weatherforecast", (HttpContext httpContext) =>
-    {
-        httpContext.VerifyUserHasAnyAcceptedScope(scopeRequiredByApi);
-
-        var forecast = Enumerable.Range(1, 5).Select(index =>
-                new WeatherForecast
-                (
-                    DateOnly.FromDateTime(DateTime.Now.AddDays(index)),
-                    Random.Shared.Next(-20, 55),
-                    summaries[Random.Shared.Next(summaries.Length)]
-                ))
-            .ToArray();
-        return forecast;
-    })
-    .WithName("GetWeatherForecast")
-    .RequireAuthorization();
-
-app
-    .MapGet("/health", (HttpContext httpContext) => new HealthResponse(true))
-    .WithName("GetHealth");
+// No authentication for now. To add it: app.UseAuthentication(); app.UseAuthorization(); then for example
+//   api.Writes.RequireAuthorization();   // only writers can append
+//   api.Reads.RequireAuthorization();    // if reads must be protected too
 
 app.Run();
 
-record HealthResponse(bool Status);
-
-record WeatherForecast(DateOnly Date, int TemperatureC, string? Summary)
-{
-    public int TemperatureF => 32 + (int)(TemperatureC / 0.5556);
-}
+/// <summary>Entry point, made public so that integration tests can use <c>WebApplicationFactory&lt;Program&gt;</c>.</summary>
+public partial class Program;

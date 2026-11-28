@@ -1,13 +1,26 @@
-﻿services:
+# Two independent logs for now (no replication between them yet).
+# Set the signing key before starting:  export MERKLE_SIGNING_KEY=$(openssl rand -base64 32)
+x-merkle-api: &merkle-api
+  image: merkletree.api
+  build:
+    context: .
+    dockerfile: MerkleTree.Api/Dockerfile
+
+services:
   merkletree.api:
-    image: merkletree.api
-    build:
-      context: .
-      dockerfile: MerkleTree.Api/Dockerfile
+    <<: *merkle-api
+    environment:
+      MerkleLog__SigningKey: ${MERKLE_SIGNING_KEY:?set MERKLE_SIGNING_KEY (openssl rand -base64 32)}
+    ports: ["8080:8080"]
+    volumes: [merkle-data-0:/data]
 
   merkletree.api-1:
-    image: merkletree.api-1
-    build:
-      context: .
-      dockerfile: MerkleTree.Api/Dockerfile
+    <<: *merkle-api
+    environment:
+      MerkleLog__SigningKey: ${MERKLE_SIGNING_KEY:?set MERKLE_SIGNING_KEY (openssl rand -base64 32)}
+    ports: ["8081:8080"]
+    volumes: [merkle-data-1:/data]
 
+volumes:
+  merkle-data-0:
+  merkle-data-1:

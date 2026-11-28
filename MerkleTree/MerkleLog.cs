@@ -63,6 +63,35 @@ public class MerkleLog
     }
 
     /// <summary>
+    /// Gets the entry stored at <paramref name="index"/>.
+    /// </summary>
+    /// <param name="index">The zero-based index of the entry, lower than <see cref="Count"/>.</param>
+    /// <returns>The entry. It is an immutable record, so returning it does not expose the log to changes.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="index"/> is not in <c>[0, Count)</c>.</exception>
+    public LogEntry GetEntry(int index)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(index);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(index, Count);
+
+        return _entries[index];
+    }
+
+    /// <summary>
+    /// Gets the leaf hash of the entry at <paramref name="index"/>:
+    /// <c>SHA-256(0x00 || entry.ToCanonicalBytes())</c>.
+    /// </summary>
+    /// <param name="index">The zero-based index of the entry, lower than <see cref="Count"/>.</param>
+    /// <returns>A copy of the 32-byte leaf hash, so a caller modifying it cannot corrupt the tree.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="index"/> is not in <c>[0, Count)</c>.</exception>
+    public byte[] GetLeafHash(int index)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(index);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(index, Count);
+
+        return (byte[])_leafHashes[index].Clone();
+    }
+
+    /// <summary>
     /// Computes the root hash of the whole log.
     /// </summary>
     /// <returns>The 32-byte Merkle Tree Hash of all the entries.</returns>

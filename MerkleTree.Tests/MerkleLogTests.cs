@@ -287,4 +287,39 @@ public class MerkleLogTests
     /// <summary>Rebuilds the entry stored at <paramref name="index"/> by <see cref="BuildLog"/> (ClientId is not hashed).</summary>
     private static LogEntry BuildEntry(MerkleLog log, int index) =>
         new(index, Guid.Empty, FixedTime.AddSeconds(index), "test-source", $"entry {index}");
+
+    // ---------- GetEntry / GetLeafHash ----------
+
+    [Fact]
+    public void GetEntry_ReturnsTheAppendedEntry()
+    {
+        var log = new MerkleLog();
+        LogEntry appended = log.Append("s", "a", Guid.CreateVersion7(), FixedTime);
+
+        Assert.Equal(appended, log.GetEntry(0));
+    }
+
+    [Fact]
+    public void GetLeafHash_MatchesTheEntryAndIsACopy()
+    {
+        MerkleLog log = BuildLog(3);
+        byte[] expected = LeafHashOf(log.GetEntry(1));
+
+        byte[] leafHash = log.GetLeafHash(1);
+        Assert.Equal(expected, leafHash);
+
+        leafHash[0] ^= 0xFF;
+        Assert.Equal(expected, log.GetLeafHash(1));
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(3)]
+    public void GetEntryAndLeafHash_OutOfRange_Throw(int index)
+    {
+        MerkleLog log = BuildLog(3);
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => log.GetEntry(index));
+        Assert.Throws<ArgumentOutOfRangeException>(() => log.GetLeafHash(index));
+    }
 }

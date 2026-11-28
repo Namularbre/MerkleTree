@@ -2,7 +2,9 @@
   <Folder Name="/Solution Items/">
     <File Path="compose.yaml" />
   </Folder>
+  <Project Path="MerkleTree.Api.Tests/MerkleTree.Api.Tests.csproj" />
   <Project Path="MerkleTree.Api/MerkleTree.Api.csproj" />
+  <Project Path="MerkleTree.BLL/MerkleTree.BLL.csproj" />
   <Project Path="MerkleTree.Tests/MerkleTree.Tests.csproj" />
   <Project Path="MerkleTree/MerkleTree.csproj" />
 </Solution>
