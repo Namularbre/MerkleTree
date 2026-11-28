@@ -1,11 +1,14 @@
 @host = http://localhost:5148
+# Development writer key (its SHA-256 is in appsettings.Development.json)
+@apiKey = dev-writer-key
 
 ### Health
 GET {{host}}/health
 
-### Append an entry (client_id is optional; resend the same one to retry safely)
+### Append an entry (needs a writer key; client_id is optional, resend the same one to retry safely)
 POST {{host}}/v1/entries
 Content-Type: application/json
+X-Api-Key: {{apiKey}}
 
 {
   "source": "web-1/MyShop.Web",

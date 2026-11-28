@@ -1,3 +1,4 @@
+using MerkleTree.Api.Auth;
 using System.Security.Cryptography;
 using MerkleTree.BLL.Services;
 using MerkleTree.BLL.Storage;
@@ -10,6 +11,13 @@ internal static class TestLog
 {
     /// <summary>A fixed signing key, so tests can restart a log with the same identity.</summary>
     public static readonly byte[] SigningKey = RandomNumberGenerator.GetBytes(TreeHeadSigner.PrivateKeySize);
+
+    /// <summary>A writer key accepted by the API in the tests, and the SHA-256 to configure for it.</summary>
+    public const string ApiKey = "test-writer-key";
+
+    public static readonly string ApiKeyHash = ApiKeyStore.HashKey(ApiKey);
+
+    public const string ApiKeyHeader = ApiKeyAuthenticationHandler.HeaderName;
 
     public static MerkleLogService Create(IEntryStore? store = null) =>
         new(store ?? new InMemoryEntryStore(),
