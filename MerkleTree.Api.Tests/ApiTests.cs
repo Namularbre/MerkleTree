@@ -20,6 +20,7 @@ public class ApiTests : IDisposable
     {
         _factory = CreateFactory(_dir.Path);
         _client = _factory.CreateClient();
+        _client.DefaultRequestHeaders.Add(TestLog.ApiKeyHeader, TestLog.ApiKey);
     }
 
     public void Dispose()
@@ -34,6 +35,7 @@ public class ApiTests : IDisposable
             .UseEnvironment("Production")
             .UseSetting("MerkleLog:SigningKey", Convert.ToBase64String(TestLog.SigningKey))
             .UseSetting("MerkleLog:DataDir", dataDir)
+            .UseSetting("Auth:ApiKeys:test", TestLog.ApiKeyHash)
             .UseSetting("MerkleLog:MaxEntriesPerPage", "3"));
 
     private async Task<AppendEntryResponse> AppendAsync(string text, Guid? clientId = null)

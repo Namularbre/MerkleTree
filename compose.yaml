@@ -1,5 +1,8 @@
 # Two independent logs for now (no replication between them yet).
-# Set the signing key before starting:  export MERKLE_SIGNING_KEY=$(openssl rand -base64 32)
+# Set the signing key and a writer key before starting:
+#   export MERKLE_SIGNING_KEY=$(openssl rand -base64 32)
+#   export MERKLE_WRITER_KEY=$(openssl rand -base64 32)          # give this one to the shop / log agent
+#   export MERKLE_WRITER_KEY_HASH=$(printf '%s' "$MERKLE_WRITER_KEY" | sha256sum | cut -d' ' -f1)
 x-merkle-api: &merkle-api
   image: merkletree.api
   build:
@@ -11,6 +14,7 @@ services:
     <<: *merkle-api
     environment:
       MerkleLog__SigningKey: ${MERKLE_SIGNING_KEY:?set MERKLE_SIGNING_KEY (openssl rand -base64 32)}
+      Auth__ApiKeys__shop: ${MERKLE_WRITER_KEY_HASH:?set MERKLE_WRITER_KEY_HASH (sha256 of the writer key)}
     ports: ["8080:8080"]
     volumes: [merkle-data-0:/data]
 
@@ -18,6 +22,7 @@ services:
     <<: *merkle-api
     environment:
       MerkleLog__SigningKey: ${MERKLE_SIGNING_KEY:?set MERKLE_SIGNING_KEY (openssl rand -base64 32)}
+      Auth__ApiKeys__shop: ${MERKLE_WRITER_KEY_HASH:?set MERKLE_WRITER_KEY_HASH (sha256 of the writer key)}
     ports: ["8081:8080"]
     volumes: [merkle-data-1:/data]
 

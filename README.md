@@ -12,17 +12,21 @@ An append-only, tamper-evident log built on a Merkle tree (RFC 9162 hashing, pro
 ## Run
 
 ```bash
-# Development: a random signing key is generated, entries are kept in memory unless DATA_DIR is set.
+# Development: a random signing key is generated, entries are kept in memory unless DATA_DIR is set,
+# and the writer key is `dev-writer-key` (appsettings.Development.json).
 dotnet run --project MerkleTree.Api            # API reference at http://localhost:5148/scalar
 
 # Docker Compose (two independent logs on :8080 and :8081)
 export MERKLE_SIGNING_KEY=$(openssl rand -base64 32)
+export MERKLE_WRITER_KEY=$(openssl rand -base64 32)   # the key the shop sends in X-Api-Key
+export MERKLE_WRITER_KEY_HASH=$(printf '%s' "$MERKLE_WRITER_KEY" | sha256sum | cut -d' ' -f1)
 docker compose up --build
 ```
 
 | Setting | Env var | Default | Purpose |
 |---|---|---|---|
 | `MerkleLog:SigningKey` | `MerkleLog__SigningKey` | none (required outside Development) | Base64 32-byte Ed25519 seed that signs the tree heads |
+| `Auth:ApiKeys:<writer>` | `Auth__ApiKeys__<writer>` | none (required outside Development) | SHA-256 (hex) of the API key of each writer allowed to append |
 | `MerkleLog:DataDir` | `MerkleLog__DataDir` or `DATA_DIR` | memory only (`/data` in the Docker image) | Directory of `entries.jsonl` |
 | `MerkleLog:MaxSourceBytes` / `MaxTextBytes` | | 255 / 65536 | Size limits of an entry |
 | `MerkleLog:MaxEntriesPerPage` | | 1000 | Page size of `GET /v1/entries` |
@@ -30,8 +34,22 @@ docker compose up --build
 ## API
 
 JSON in snake_case; hashes, keys and signatures in base64. Errors are RFC 9457 problem details.
-There is **no authentication yet**: see the comments in `Program.cs`, the write and read endpoints are two
-route groups so that `RequireAuthorization()` can be added to each.
+
+### Authentication
+
+- **Writes** (`POST /v1/entries`) need an API key in the `X-Api-Key` header. Without a valid key: `401`.
+  Each writer (the shop, a log agent) has its own key, so one can be revoked without touching the others.
+- **Reads and proofs are public.** That is the point of a transparency log: an auditor, a witness or another
+  cluster must be able to fetch the signed tree heads and check the proofs without any secret. Integrity does
+  not come from hiding the log but from the signatures and the consistency proofs.
+- The server stores only the **SHA-256 of each key** (`Auth:ApiKeys:<writer>`), compared in constant time, so a
+  leaked configuration does not give write access. Keys are random (32 bytes), so a plain hash is enough (no
+  password hashing needed).
+- The service refuses to start outside Development when no key is configured.
+- Why API keys and not JWT / OAuth: writers are machines, not users, and there is no identity provider in the
+  project. A JWT would need one (or our own token issuer) for no gain here. The endpoints are in a route group
+  with a named policy (`LogWriter`), so switching to `AddJwtBearer` later only changes the registration.
+- Use HTTPS (or the cluster ingress TLS) in production: the key travels in a header.
 
 | Method | Path | Purpose |
 |---|---|---|
