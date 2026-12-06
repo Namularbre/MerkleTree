@@ -10,7 +10,10 @@ public sealed class InMemoryEntryStore : IEntryStore
     public IEnumerable<LogEntry> LoadAll() => [];
 
     /// <inheritdoc />
-    public void Append(LogEntry entry)
+    public long LastRaftIndex => 0;
+
+    /// <inheritdoc />
+    public void Append(LogEntry entry, long raftIndex = 0)
     {
     }
 }

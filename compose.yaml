@@ -1,31 +1,52 @@
-# Two independent logs for now (no replication between them yet).
-# Set the signing key and a writer key before starting:
+# Local development: the same 3-replica Raft cluster as on Kubernetes (deploy/k8s), on :8080, :8081 and :8082.
+# Any replica accepts writes (a follower forwards them to the leader). Set the keys before starting:
 #   export MERKLE_SIGNING_KEY=$(openssl rand -base64 32)
 #   export MERKLE_WRITER_KEY=$(openssl rand -base64 32)          # give this one to the shop / log agent
 #   export MERKLE_WRITER_KEY_HASH=$(printf '%s' "$MERKLE_WRITER_KEY" | sha256sum | cut -d' ' -f1)
-x-merkle-api: &merkle-api
+# Failure tests: docker compose stop merkle-log-0 (writes continue), then stop a second one (writes get a 503).
+x-merkle-log: &merkle-log
   image: merkletree.api
   build:
     context: .
     dockerfile: MerkleTree.Api/Dockerfile
 
+x-merkle-env: &merkle-env
+  MerkleLog__SigningKey: ${MERKLE_SIGNING_KEY:?set MERKLE_SIGNING_KEY (openssl rand -base64 32)}
+  Auth__ApiKeys__shop: ${MERKLE_WRITER_KEY_HASH:?set MERKLE_WRITER_KEY_HASH (sha256 of the writer key)}
+  Raft__Enabled: "true"
+  Raft__Members__0: merkle-log-0:3262
+  Raft__Members__1: merkle-log-1:3262
+  Raft__Members__2: merkle-log-2:3262
+
 services:
-  merkletree.api:
-    <<: *merkle-api
+  merkle-log-0:
+    <<: *merkle-log
     environment:
-      MerkleLog__SigningKey: ${MERKLE_SIGNING_KEY:?set MERKLE_SIGNING_KEY (openssl rand -base64 32)}
-      Auth__ApiKeys__shop: ${MERKLE_WRITER_KEY_HASH:?set MERKLE_WRITER_KEY_HASH (sha256 of the writer key)}
+      <<: *merkle-env
+      Raft__PublicEndPoint: merkle-log-0:3262
+      Raft__ApiUrl: http://merkle-log-0:8080
     ports: ["8080:8080"]
     volumes: [merkle-data-0:/data]
 
-  merkletree.api-1:
-    <<: *merkle-api
+  merkle-log-1:
+    <<: *merkle-log
     environment:
-      MerkleLog__SigningKey: ${MERKLE_SIGNING_KEY:?set MERKLE_SIGNING_KEY (openssl rand -base64 32)}
-      Auth__ApiKeys__shop: ${MERKLE_WRITER_KEY_HASH:?set MERKLE_WRITER_KEY_HASH (sha256 of the writer key)}
+      <<: *merkle-env
+      Raft__PublicEndPoint: merkle-log-1:3262
+      Raft__ApiUrl: http://merkle-log-1:8080
     ports: ["8081:8080"]
     volumes: [merkle-data-1:/data]
+
+  merkle-log-2:
+    <<: *merkle-log
+    environment:
+      <<: *merkle-env
+      Raft__PublicEndPoint: merkle-log-2:3262
+      Raft__ApiUrl: http://merkle-log-2:8080
+    ports: ["8082:8080"]
+    volumes: [merkle-data-2:/data]
 
 volumes:
   merkle-data-0:
   merkle-data-1:
+  merkle-data-2:

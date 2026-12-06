@@ -6,8 +6,9 @@ An append-only, tamper-evident log built on a Merkle tree (RFC 9162 hashing, pro
 |---|---|
 | `MerkleTree` | The library: hashing, `MerkleLog`, inclusion and consistency proofs, `MerkleVerifier`, `TreeHeadSigner` (Ed25519). No I/O. |
 | `MerkleTree.BLL` | `MerkleLogService`: a thread-safe log, persisted by an `IEntryStore`, with signed tree heads. |
-| `MerkleTree.Api` | The HTTP API (`/v1`). |
-| `MerkleTree.Tests`, `MerkleTree.Api.Tests` | Unit tests of the library; service and HTTP integration tests. |
+| `MerkleTree.Raft` | Replication with Raft (DotNext): the state machine that applies committed entries to the tree, the Raft node, and the writer that replicates appends. |
+| `MerkleTree.Api` | The HTTP API (`/v1`). A follower forwards writes to the leader. |
+| `MerkleTree.Tests`, `MerkleTree.Api.Tests`, `MerkleTree.Raft.Tests` | Unit tests of the library; service and HTTP integration tests; a 3-replica cluster in process (failover, catch-up, loss of quorum). |
 
 ## Run
 
@@ -16,7 +17,13 @@ An append-only, tamper-evident log built on a Merkle tree (RFC 9162 hashing, pro
 # and the writer key is `dev-writer-key` (appsettings.Development.json).
 dotnet run --project MerkleTree.Api            # API reference at http://localhost:5148/scalar
 
-# Docker Compose (two independent logs on :8080 and :8081)
+# Kubernetes (the target): 3 replicas kept in sync with Raft, see deploy/k8s/
+cp deploy/k8s/secret.env.example deploy/k8s/secret.env   # fill in the signing key and the writer key hash
+docker build -t merkletree.api -f MerkleTree.Api/Dockerfile .
+kubectl apply -k deploy/k8s
+deploy/k8s/chaos.sh status                                # role, leader, term and size of each replica
+
+# Docker Compose, for local development: the same 3-replica cluster on :8080, :8081 and :8082
 export MERKLE_SIGNING_KEY=$(openssl rand -base64 32)
 export MERKLE_WRITER_KEY=$(openssl rand -base64 32)   # the key the shop sends in X-Api-Key
 export MERKLE_WRITER_KEY_HASH=$(printf '%s' "$MERKLE_WRITER_KEY" | sha256sum | cut -d' ' -f1)
@@ -30,6 +37,14 @@ docker compose up --build
 | `MerkleLog:DataDir` | `MerkleLog__DataDir` or `DATA_DIR` | memory only (`/data` in the Docker image) | Directory of `entries.jsonl` |
 | `MerkleLog:MaxSourceBytes` / `MaxTextBytes` | | 255 / 65536 | Size limits of an entry |
 | `MerkleLog:MaxEntriesPerPage` | | 1000 | Page size of `GET /v1/entries` |
+| `Raft:Enabled` | `Raft__Enabled` | `false` (standalone) | Replicate the log with Raft |
+| `Raft:Members` | `Raft__Members__0`, `__1`, ... | none | `host:port` of every replica, this one included (a fixed list) |
+| `Raft:PublicEndPoint` | `Raft__PublicEndPoint` | none | This replica's `host:port`, as written in `Members` |
+| `Raft:ApiUrl` | `Raft__ApiUrl` | none | This replica's API base URL, where followers forward writes when it leads |
+| `Raft:Port` / `ListenAddress` | | 3262 / `0.0.0.0` | Where the Raft transport (TCP) listens |
+| `Raft:WalDir` | | `<DataDir>/raft` | The Raft write-ahead log (on the same volume as the entries) |
+| `Raft:LowerElectionTimeout` / `UpperElectionTimeout` | | 300 / 600 ms | Election timeout range |
+| `Raft:ReplicationTimeout` | | 5 s | How long a write waits for a majority before a 503 |
 
 ## API
 
@@ -53,7 +68,7 @@ JSON in snake_case; hashes, keys and signatures in base64. Errors are RFC 9457 p
 
 | Method | Path | Purpose |
 |---|---|---|
-| `POST` | `/v1/entries` | Append `{source, text, client_id?}`. `201` with `{index, leaf_hash, client_id, received_at, tree_size}` once the entry is on disk; `200` with the existing entry when `client_id` was already used (safe retry). |
+| `POST` | `/v1/entries` | Append `{source, text, client_id?}`. `201` with `{index, leaf_hash, client_id, received_at, tree_size}` once the entry is on disk (on a majority of replicas when replicated); `503` with `Retry-After` when no leader or no majority is available; `200` with the existing entry when `client_id` was already used (safe retry). |
 | `GET` | `/v1/entries?start=&end=` | Entries `[start, end]`, both included, at most one page. |
 | `GET` | `/v1/entries/{index}` | One entry and its leaf hash. |
 | `GET` | `/v1/sth` | Signed tree head of the current tree: `{tree_size, timestamp, root_hash, signature}`. |
@@ -61,16 +76,43 @@ JSON in snake_case; hashes, keys and signatures in base64. Errors are RFC 9457 p
 | `GET` | `/v1/proof/inclusion?leaf_hash=\|index=&tree_size=` | Audit path of an entry (`tree_size` defaults to the current size). `leaf_hash` accepts base64 or base64url. |
 | `GET` | `/v1/proof/consistency?first=&second=` | Proof that the tree of size `first` is a prefix of the tree of size `second`. |
 | `GET` | `/v1/log-info` | `log_id` (SHA-256 of the public key), `public_key`, algorithms, `tree_size`. |
+| `GET` | `/v1/cluster` | Replication state seen by this replica: `mode`, `role`, `leader`, `term`, `commit_index`, `applied_index`, `tree_size`, `members`. |
 | `GET` | `/health`, `/health/live`, `/health/ready` | Liveness / readiness. |
 
 A client verifies the log with the library only: `TreeHeadSigner.Verify(publicKey, sth)`, then
 `MerkleVerifier.VerifyInclusion(leafHash, proof, sth.RootHash)` and
 `MerkleVerifier.VerifyConsistency(oldSth.RootHash, newSth.RootHash, proof)`.
 
+## Replication (Raft)
+
+With `Raft:Enabled`, N replicas (3 on Kubernetes) form one log. The Raft log decides the order of the entries;
+each replica applies the committed entries to its own tree, so all the replicas have the same tree.
+
+1. A write reaches any replica (the Kubernetes Service load-balances). A follower forwards it to the leader
+   (`LeaderForwarder`), with the writer's API key, which the leader checks again.
+2. The leader builds the command: client id and timestamp, fixed once, since the timestamp is hashed.
+3. The leader replicates the command. Each replica writes it to its Raft log and flushes it to disk before
+   acknowledging. Once a majority has it, the command is committed.
+4. Each replica applies the committed command: the entry goes to `entries.jsonl` (fsync, with its `raft_index`)
+   and becomes the next leaf. A client id already in the log adds no leaf, on every replica the same way.
+5. The leader answers 201 only then, with the index and leaf hash.
+
+| Situation | Behaviour |
+|---|---|
+| 1 replica of 3 down | Writes continue (2 of 3 is a majority). The replica catches up from the leader when it is back. |
+| Leader down | A new leader is elected (under a second). A write in flight gets a 503: retry with the same `client_id`. |
+| 2 replicas of 3 down, or a replica cut off | No majority: writes get a 503 with `Retry-After`. Reads and proofs are still served from what was committed. |
+| Restart | The replica reloads `entries.jsonl`, then replays only the Raft entries after its last `raft_index`. |
+
+Reads and proofs are served by any replica from its applied state; a follower can be a few milliseconds behind the
+leader (`GET /v1/cluster` shows each replica's role, leader, term and size). Every replica signs its tree heads
+with the same key: for one size the root is the same everywhere, only the STH timestamp differs.
+
 ## Storage and failures
 
 - An entry is written to `entries.jsonl` and flushed to disk (fsync) **before** it is added to the tree and
-  acknowledged, so an acknowledged entry survives a crash or a power cut.
+  acknowledged, so an acknowledged entry survives a crash or a power cut. With replication, it is also in the Raft
+  log of a majority of the replicas before it is acknowledged.
 - At startup the tree is rebuilt from the file. A half-written last line (crash during an append, never
   acknowledged) is dropped with a warning. Any other unreadable line stops the startup.
 - An entry edited on disk but still valid changes the rebuilt root: a consistency proof against a tree head

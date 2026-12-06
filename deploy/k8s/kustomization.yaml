@@ -1,0 +1,32 @@
+# The replicated Merkle log on Kubernetes: 3 replicas in a StatefulSet, kept in sync with Raft.
+#
+#   cp secret.env.example secret.env    # then fill in the two keys (see the file)
+#   docker build -t merkletree.api -f MerkleTree.Api/Dockerfile .
+#   kubectl apply -k deploy/k8s
+#
+# To run it next to the shop, add this folder to the shop's kustomization (resources: - ../merkle-log)
+# or keep it in its own namespace as here.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: merkle-log
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: merkle-log
+
+resources:
+  - namespace.yaml
+  - merkle-log.yaml
+  - network-policy.yaml
+
+# The signing key and the writer key hashes, from secret.env (never committed).
+secretGenerator:
+  - name: merkle-log-keys
+    envs:
+      - secret.env
+
+# The image is built locally. Point this at a registry to deploy elsewhere.
+images:
+  - name: merkletree.api
+    newTag: latest

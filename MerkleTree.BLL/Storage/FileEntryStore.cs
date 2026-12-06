@@ -1,11 +1,14 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 
 namespace MerkleTree.BLL.Storage;
 
 /// <summary>
 /// Stores the entries in an append-only JSON Lines file (<c>entries.jsonl</c>, one entry per line),
-/// flushed to disk (fsync) before <see cref="Append"/> returns.
+/// flushed to disk (fsync) before <see cref="Append"/> returns. With replication, this file is the state of the
+/// replicated state machine (the tree's content), and each line also records the index of the Raft command that
+/// produced it, so that a restarted replica only replays the commands that come after its last line.
 /// </summary>
 /// <remarks>
 /// <para>A line that was only half written (crash in the middle of an append) can only be the last one and has
@@ -20,7 +23,12 @@ public sealed class FileEntryStore : IEntryStore
     /// <summary>Name of the file holding the entries, inside the data directory.</summary>
     public const string FileName = "entries.jsonl";
 
-    private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
+        // raft_index is left out of the lines written without replication, so the file format stays the same.
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    };
 
     private readonly ILogger<FileEntryStore> _logger;
 
@@ -41,6 +49,9 @@ public sealed class FileEntryStore : IEntryStore
         FilePath = Path.Combine(directory, FileName);
         _logger = logger;
     }
+
+    /// <inheritdoc />
+    public long LastRaftIndex { get; private set; }
 
     /// <summary>Gets the full path of the entries file.</summary>
     public string FilePath { get; }
@@ -69,7 +80,16 @@ public sealed class FileEntryStore : IEntryStore
                 break;
             }
 
-            entries.Add(ParseLine(content.AsSpan(lineStart, newline - lineStart), entries.Count));
+            (LogEntry entry, long? raftIndex) = ParseLine(content.AsSpan(lineStart, newline - lineStart), entries.Count);
+            if (raftIndex is { } index)
+            {
+                if (index <= LastRaftIndex)
+                    throw new InvalidDataException(
+                        $"{FilePath}: line {entries.Count + 1} holds raft index {index}, not after {LastRaftIndex}.");
+                LastRaftIndex = index;
+            }
+
+            entries.Add(entry);
             lineStart = newline + 1;
         }
 
@@ -78,13 +98,18 @@ public sealed class FileEntryStore : IEntryStore
     }
 
     /// <inheritdoc />
-    public void Append(LogEntry entry)
+    public void Append(LogEntry entry, long raftIndex = 0)
     {
         ArgumentNullException.ThrowIfNull(entry);
+        ArgumentOutOfRangeException.ThrowIfNegative(raftIndex);
         if (entry.Index != _count)
             throw new InvalidOperationException($"Expected the entry at index {_count}, got index {entry.Index}.");
+        if (raftIndex > 0 && raftIndex <= LastRaftIndex)
+            throw new InvalidOperationException($"Expected a raft index after {LastRaftIndex}, got {raftIndex}.");
 
-        var line = new StoredEntry(entry.Index, entry.ClientId, entry.ReceivedAt.ToUnixTimeMilliseconds(), entry.Source, entry.Text);
+        var line = new StoredEntry(
+            entry.Index, entry.ClientId, entry.ReceivedAt.ToUnixTimeMilliseconds(), entry.Source, entry.Text,
+            raftIndex > 0 ? raftIndex : null);
         byte[] bytes = [.. JsonSerializer.SerializeToUtf8Bytes(line, JsonOptions), (byte)'\n'];
 
         using (var file = new FileStream(FilePath, FileMode.Append, FileAccess.Write, FileShare.Read))
@@ -94,10 +119,11 @@ public sealed class FileEntryStore : IEntryStore
         }
 
         _count++;
+        if (raftIndex > 0) LastRaftIndex = raftIndex;
     }
 
     /// <summary>Parses one line and checks that its index is the expected one.</summary>
-    private LogEntry ParseLine(ReadOnlySpan<byte> line, int expectedIndex)
+    private (LogEntry Entry, long? RaftIndex) ParseLine(ReadOnlySpan<byte> line, int expectedIndex)
     {
         StoredEntry? stored;
         try
@@ -115,14 +141,18 @@ public sealed class FileEntryStore : IEntryStore
             throw new InvalidDataException(
                 $"{FilePath}: line {expectedIndex + 1} holds index {stored.Index}, expected {expectedIndex}.");
 
-        return new LogEntry(
+        var entry = new LogEntry(
             stored.Index,
             stored.ClientId,
             DateTimeOffset.FromUnixTimeMilliseconds(stored.ReceivedAtMs),
             stored.Source,
             stored.Text);
+        return (entry, stored.RaftIndex);
     }
 
-    /// <summary>The on-disk shape of an entry. <c>ReceivedAt</c> is kept in Unix milliseconds, as it is hashed.</summary>
-    private sealed record StoredEntry(long Index, Guid ClientId, long ReceivedAtMs, string Source, string Text);
+    /// <summary>
+    /// The on-disk shape of an entry. <c>ReceivedAt</c> is kept in Unix milliseconds, as it is hashed.
+    /// <c>RaftIndex</c> is the index of the replicated command that produced the entry (absent without replication).
+    /// </summary>
+    private sealed record StoredEntry(long Index, Guid ClientId, long ReceivedAtMs, string Source, string Text, long? RaftIndex = null);
 }

@@ -1,0 +1,137 @@
+# The Merkle log: 3 replicas kept in sync with Raft (embedded in the app, DotNext).
+#
+# - Each pod has a stable name (merkle-log-0, -1, -2) and its own volume, which holds the entries
+#   (entries.jsonl) and the Raft write-ahead log (raft/). A pod that is recreated gets its volume back
+#   and catches up from the leader.
+# - The members are a fixed list (below). A write is acknowledged once 2 of the 3 replicas have it on disk,
+#   so the log keeps taking writes with one replica down, and loses no acknowledged entry.
+# - Clients use the merkle-log-api Service, which reaches any replica: a follower forwards writes to the leader.
+#   Reads and proofs are served by any replica, from what it has committed (a follower can be a few ms behind).
+---
+# Headless service: gives each pod a DNS name (merkle-log-0.merkle-log, ...) for Raft and for write forwarding.
+apiVersion: v1
+kind: Service
+metadata:
+  name: merkle-log
+spec:
+  clusterIP: None
+  # The replicas must find each other before they are ready: a replica joins the cluster by talking to the others.
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/name: merkle-log
+  ports:
+    - name: raft
+      port: 3262
+    - name: http
+      port: 8080
+---
+# The service for clients (the shop, log agents, auditors). Load-balanced over the ready replicas.
+apiVersion: v1
+kind: Service
+metadata:
+  name: merkle-log-api
+spec:
+  selector:
+    app.kubernetes.io/name: merkle-log
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: merkle-log
+spec:
+  serviceName: merkle-log
+  replicas: 3
+  # Start the 3 pods together: no pod can become ready alone, they need each other to elect a leader.
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: merkle-log
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: merkle-log
+    spec:
+      # Spread the replicas over nodes when the cluster has several, so one node failure costs at most one replica.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: merkle-log
+      securityContext:
+        # The app runs as the image's non-root user (APP_UID 1654): let it write to the volume.
+        fsGroup: 1654
+      terminationGracePeriodSeconds: 15
+      containers:
+        - name: merkle-log
+          image: merkletree.api
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: raft
+              containerPort: 3262
+          envFrom:
+            - secretRef:
+                name: merkle-log-keys
+          env:
+            - name: ASPNETCORE_ENVIRONMENT
+              value: Production
+            - name: POD_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+            - name: MerkleLog__DataDir
+              value: /data
+            - name: Raft__Enabled
+              value: "true"
+            # This pod's address, as written in the members list below.
+            - name: Raft__PublicEndPoint
+              value: $(POD_NAME).merkle-log:3262
+            # Where the other replicas forward writes when this pod is the leader.
+            - name: Raft__ApiUrl
+              value: http://$(POD_NAME).merkle-log:8080
+            # The fixed list of members. Keep it in line with "replicas" above.
+            - name: Raft__Members__0
+              value: merkle-log-0.merkle-log:3262
+            - name: Raft__Members__1
+              value: merkle-log-1.merkle-log:3262
+            - name: Raft__Members__2
+              value: merkle-log-2.merkle-log:3262
+          # Ready once the replica has replayed its log and joined the cluster. It stays ready without a leader,
+          # so that reads and proofs keep being served when the majority is lost (writes then get a 503).
+          readinessProbe:
+            httpGet: { path: /health/ready, port: http }
+            periodSeconds: 5
+            failureThreshold: 2
+          # Liveness only checks the process: a replica that lost its peers must not be restarted in a loop.
+          livenessProbe:
+            tcpSocket: { port: http }
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          volumeMounts:
+            - name: data
+              mountPath: /data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi
+---
+# Keep a majority (2 of 3) during voluntary disruptions (node drain, cluster upgrade): a drain that would take a
+# second replica down waits instead of stopping the writes.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: merkle-log
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: merkle-log

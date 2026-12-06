@@ -1,0 +1,41 @@
+# The Raft port only accepts the other replicas; the HTTP API is open (reads and proofs are public, writes need an
+# API key). Needs a CNI that enforces NetworkPolicy (Calico, Cilium, k3s); without one, it is ignored.
+#
+# Partition test (see chaos.sh): a replica labelled merkle-log/partition=isolated is cut off from the others.
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: merkle-log-raft
+spec:
+  podSelector:
+    matchExpressions:
+      - { key: app.kubernetes.io/name, operator: In, values: [merkle-log] }
+      - { key: merkle-log/partition, operator: NotIn, values: [isolated] }
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - port: 8080
+    - from:
+        - podSelector:
+            matchExpressions:
+              - { key: app.kubernetes.io/name, operator: In, values: [merkle-log] }
+              - { key: merkle-log/partition, operator: NotIn, values: [isolated] }
+      ports:
+        - port: 3262
+---
+# A replica in the isolated partition: no traffic in, and only DNS out.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: merkle-log-isolated
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: merkle-log
+      merkle-log/partition: isolated
+  policyTypes: [Ingress, Egress]
+  egress:
+    - ports:
+        - { port: 53, protocol: UDP }
+        - { port: 53, protocol: TCP }
