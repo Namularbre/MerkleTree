@@ -49,3 +49,21 @@ public sealed record LogInfoResponse(byte[] LogId, byte[] PublicKey, string Hash
 
 /// <summary>Answer of the health endpoints.</summary>
 public sealed record HealthResponse(bool Status);
+
+/// <summary>
+/// Response of <c>GET /v1/cluster</c>: the replication state as seen by the replica that answers.
+/// <c>tree_size</c> is what this replica has applied; a follower can be slightly behind the leader.
+/// </summary>
+public sealed record ClusterResponse(
+    string Mode,
+    string Role,
+    string? Node,
+    string? Leader,
+    long Term,
+    long CommitIndex,
+    long AppliedIndex,
+    long TreeSize,
+    IReadOnlyList<ClusterMemberResponse> Members);
+
+/// <summary>A member of the cluster in <see cref="ClusterResponse"/>.</summary>
+public sealed record ClusterMemberResponse(string Address, string Status, bool IsLeader, bool IsLocal);

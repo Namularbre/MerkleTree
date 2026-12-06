@@ -1,17 +1,18 @@
 ﻿FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS base
-# /data holds entries.jsonl (mount a volume there). Created before USER so that the app user owns it.
+# /data holds entries.jsonl and, when replicated, the Raft log in /data/raft (mount a volume there). Created before USER so that the app user owns it.
 RUN mkdir /data && chown $APP_UID /data
 ENV DATA_DIR=/data
 USER $APP_UID
 WORKDIR /app
 EXPOSE 8080
-EXPOSE 8081
+EXPOSE 3262
 
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 ARG BUILD_CONFIGURATION=Release
 WORKDIR /src
 COPY ["MerkleTree.Api/MerkleTree.Api.csproj", "MerkleTree.Api/"]
 COPY ["MerkleTree.BLL/MerkleTree.BLL.csproj", "MerkleTree.BLL/"]
+COPY ["MerkleTree.Raft/MerkleTree.Raft.csproj", "MerkleTree.Raft/"]
 COPY ["MerkleTree/MerkleTree.csproj", "MerkleTree/"]
 RUN dotnet restore "MerkleTree.Api/MerkleTree.Api.csproj"
 COPY . .

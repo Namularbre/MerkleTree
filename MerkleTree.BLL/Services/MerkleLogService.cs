@@ -11,6 +11,8 @@ namespace MerkleTree.BLL.Services;
 /// <remarks>
 /// <para>Every operation runs under one lock. <see cref="MerkleLog"/> is not thread-safe (even reads fill its
 /// subtree cache), and appends must be totally ordered anyway, since the root depends on the order of the leaves.</para>
+/// <para>With replication, the leader calls <see cref="CreateCommand"/>, the command goes through Raft, and every
+/// replica calls <see cref="Apply"/> once it is committed. Without replication, <see cref="Append"/> does both.</para>
 /// <para>An entry is written to the store (and flushed to disk) <em>before</em> it is added to the tree, so an
 /// acknowledged entry is always on disk, and the tree never holds an entry that the store does not.</para>
 /// <para>Sizes passed to the read methods must have been checked against <see cref="TreeSize"/> by the caller.
@@ -33,6 +35,9 @@ public sealed class MerkleLogService : IDisposable
 
     /// <summary>The tree heads already signed, by tree size, so that one size always gets the same STH.</summary>
     private readonly Dictionary<long, SignedTreeHead> _treeHeads = [];
+
+    /// <summary>The index of the last replicated command applied (see <see cref="LastAppliedRaftIndex"/>).</summary>
+    private long _lastAppliedRaftIndex;
 
     /// <summary>
     /// Creates the service and rebuilds the tree from the entries in <paramref name="store"/>.
@@ -62,6 +67,8 @@ public sealed class MerkleLogService : IDisposable
             Index(replayed);
         }
 
+        _lastAppliedRaftIndex = store.LastRaftIndex;
+
         if (_log.Count > 0)
             _logger.LogInformation("Rebuilt the Merkle log from storage: {Count} entries, root {Root}",
                 _log.Count, Convert.ToHexStringLower(_log.Root()));
@@ -83,7 +90,20 @@ public sealed class MerkleLogService : IDisposable
     }
 
     /// <summary>
+    /// Gets the index of the last replicated (Raft) command applied to the tree, or 0 without replication.
+    /// Commands up to this index are skipped when they are applied again (replay of the Raft log at startup).
+    /// </summary>
+    public long LastAppliedRaftIndex
+    {
+        get
+        {
+            lock (_gate) return _lastAppliedRaftIndex;
+        }
+    }
+
+    /// <summary>
     /// Appends an entry, or returns the existing one if an entry with the same <paramref name="clientId"/> exists.
+    /// Used without replication: it is <see cref="CreateCommand"/> followed by <see cref="Apply"/>.
     /// </summary>
     /// <param name="source">The system that produced the entry.</param>
     /// <param name="text">The content of the entry.</param>
@@ -91,26 +111,57 @@ public sealed class MerkleLogService : IDisposable
     /// <returns>The stored entry and its leaf hash.</returns>
     public AppendResult Append(string source, string text, Guid? clientId)
     {
+        lock (_gate)
+        {
+            if (clientId is { } id && TryGetByClientIdLocked(id) is { } existing) return existing;
+            return ApplyLocked(CreateCommand(source, text, clientId), raftIndex: 0)!;
+        }
+    }
+
+    /// <summary>
+    /// Builds the command of a new append: picks the client id (when the client gave none) and the timestamp.
+    /// Called once, by the node that received the request (the leader), before the command is replicated.
+    /// </summary>
+    /// <param name="source">The system that produced the entry.</param>
+    /// <param name="text">The content of the entry.</param>
+    /// <param name="clientId">The client's idempotency key. A new UUID v7 is generated when it is <see langword="null"/>.</param>
+    public AppendCommand CreateCommand(string source, string text, Guid? clientId)
+    {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(text);
 
-        Guid id = clientId ?? Guid.CreateVersion7();
-        lock (_gate)
-        {
-            if (_indexByClientId.TryGetValue(id, out int existing))
-                return new AppendResult(_log.GetEntry(existing), _log.GetLeafHash(existing), _log.Count, Created: false);
+        // Truncated to the millisecond: that is what is hashed and stored.
+        DateTimeOffset receivedAt = DateTimeOffset.FromUnixTimeMilliseconds(_timeProvider.GetUtcNow().ToUnixTimeMilliseconds());
+        return new AppendCommand(clientId ?? Guid.CreateVersion7(), receivedAt, source, text);
+    }
 
-            // Truncated to the millisecond: that is what is hashed and stored.
-            DateTimeOffset receivedAt = DateTimeOffset.FromUnixTimeMilliseconds(_timeProvider.GetUtcNow().ToUnixTimeMilliseconds());
-            var entry = new LogEntry(_log.Count, id, receivedAt, source, text);
+    /// <summary>
+    /// Applies a command to the tree: stores the entry (fsync) and adds it as the next leaf, unless an entry with the
+    /// same client id is already in the log. Deterministic: the same commands, applied in the same order, give the
+    /// same tree on every replica.
+    /// </summary>
+    /// <param name="command">The command to apply.</param>
+    /// <param name="raftIndex">
+    /// The index of the command in the replicated log, or 0 without replication. A command whose index is not
+    /// greater than <see cref="LastAppliedRaftIndex"/> was already applied and is skipped.
+    /// </param>
+    /// <returns>
+    /// The stored entry (or the existing one, with <see cref="AppendResult.Created"/> = <see langword="false"/>), or
+    /// <see langword="null"/> when the command was already applied (replay).
+    /// </returns>
+    public AppendResult? Apply(AppendCommand command, long raftIndex = 0)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        ArgumentOutOfRangeException.ThrowIfNegative(raftIndex);
 
-            // Durable first: if the disk write fails, the tree is unchanged and the client gets an error.
-            _store.Append(entry);
-            LogEntry appended = _log.Append(source, text, id, receivedAt);
-            Index(appended);
+        lock (_gate) return ApplyLocked(command, raftIndex);
+    }
 
-            return new AppendResult(appended, _log.GetLeafHash(appended.Index.ToIntIndex()), _log.Count, Created: true);
-        }
+    /// <summary>Finds the entry appended with this client id.</summary>
+    /// <returns>The entry (with <see cref="AppendResult.Created"/> = <see langword="false"/>), or <see langword="null"/>.</returns>
+    public AppendResult? FindByClientId(Guid clientId)
+    {
+        lock (_gate) return TryGetByClientIdLocked(clientId);
     }
 
     /// <summary>Gets the entry at <paramref name="index"/> and its leaf hash.</summary>
@@ -181,6 +232,35 @@ public sealed class MerkleLogService : IDisposable
 
         return head;
     }
+
+    /// <summary>Applies a command. Must be called under <see cref="_gate"/>.</summary>
+    private AppendResult? ApplyLocked(AppendCommand command, long raftIndex)
+    {
+        if (raftIndex > 0)
+        {
+            if (raftIndex <= _lastAppliedRaftIndex) return null;
+            _lastAppliedRaftIndex = raftIndex;
+        }
+
+        // A retry that was replicated twice (e.g. sent again to a new leader) must not create a second leaf.
+        // Checked here, at apply time, so that every replica makes the same decision.
+        if (TryGetByClientIdLocked(command.ClientId) is { } existing) return existing;
+
+        var entry = new LogEntry(_log.Count, command.ClientId, command.ReceivedAt, command.Source, command.Text);
+
+        // Durable first: if the disk write fails, the tree is unchanged and the client gets an error.
+        _store.Append(entry, raftIndex);
+        LogEntry appended = _log.Append(command.Source, command.Text, command.ClientId, command.ReceivedAt);
+        Index(appended);
+
+        return new AppendResult(appended, _log.GetLeafHash(appended.Index.ToIntIndex()), _log.Count, Created: true);
+    }
+
+    /// <summary>Finds an entry by client id. Must be called under <see cref="_gate"/>.</summary>
+    private AppendResult? TryGetByClientIdLocked(Guid clientId) =>
+        _indexByClientId.TryGetValue(clientId, out int existing)
+            ? new AppendResult(_log.GetEntry(existing), _log.GetLeafHash(existing), _log.Count, Created: false)
+            : null;
 
     /// <summary>Adds an appended entry to the lookup tables. Must be called under <see cref="_gate"/> (or from the constructor).</summary>
     private void Index(LogEntry entry)

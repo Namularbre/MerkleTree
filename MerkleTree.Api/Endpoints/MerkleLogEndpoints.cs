@@ -1,5 +1,6 @@
 using System.Text;
 using MerkleTree.Api.Contracts;
+using MerkleTree.Api.Replication;
 using MerkleTree.BLL;
 using MerkleTree.BLL.Services;
 using Microsoft.AspNetCore.Http.HttpResults;
@@ -35,8 +36,15 @@ public static class MerkleLogEndpoints
         writes.MapPost("/entries", AppendEntry)
             .WithName("AppendEntry")
             .WithSummary("Append an entry to the log")
-            .WithDescription("Stores the entry durably, then returns its index and leaf hash. "
-                             + "Retrying with the same client_id returns the existing entry (200) instead of a duplicate.");
+            .WithDescription("Stores the entry durably (on a majority of replicas when the log is replicated), then returns "
+                             + "its index and leaf hash. Any replica accepts the request: a follower forwards it to the leader. "
+                             + "Retrying with the same client_id returns the existing entry (200) instead of a duplicate. "
+                             + "503 when no leader or no majority is available: retry later with the same client_id.");
+
+        reads.MapGet("/cluster", GetCluster)
+            .WithTags("Log")
+            .WithName("GetCluster")
+            .WithSummary("Get the replication state seen by this replica (role, leader, term, members)");
 
         reads.MapGet("/entries", GetEntries)
             .WithTags("Entries")
@@ -77,8 +85,8 @@ public static class MerkleLogEndpoints
         return new MerkleLogRouteGroups(writes, reads);
     }
 
-    internal static Results<Created<AppendEntryResponse>, Ok<AppendEntryResponse>, ValidationProblem> AppendEntry(
-        AppendEntryRequest request, MerkleLogService log, IOptions<MerkleLogOptions> options)
+    internal static async Task<Results<Created<AppendEntryResponse>, Ok<AppendEntryResponse>, ValidationProblem, ProblemHttpResult, ForwardedResult>> AppendEntry(
+        AppendEntryRequest request, ILogWriter writer, LeaderForwarder forwarder, IOptions<MerkleLogOptions> options, HttpContext context)
     {
         var errors = new Dictionary<string, string[]>();
         CheckText(errors, "source", request.Source, options.Value.MaxSourceBytes);
@@ -86,13 +94,39 @@ public static class MerkleLogEndpoints
         if (request.ClientId == Guid.Empty) errors["client_id"] = ["client_id must not be the empty UUID."];
         if (errors.Count > 0) return TypedResults.ValidationProblem(errors);
 
-        AppendResult result = log.Append(request.Source!, request.Text!, request.ClientId);
+        AppendResult result;
+        try
+        {
+            result = await writer.AppendAsync(request.Source!, request.Text!, request.ClientId, context.RequestAborted);
+        }
+        catch (NotLeaderException e)
+        {
+            // Replicated log, and this replica is a follower: the leader is the only one that appends.
+            if (LeaderForwarder.WasForwarded(context))
+                return Unavailable(context, "The leader just changed. Retry the request.");
+
+            ForwardedResult? forwarded = await forwarder.ForwardAsync(context, e.LeaderApiUrl, request);
+            if (forwarded is null) return Unavailable(context, "The leader cannot be reached. Retry the request.");
+            return forwarded;
+        }
+        catch (LogUnavailableException e)
+        {
+            return Unavailable(context, e.Message);
+        }
+
         var body = new AppendEntryResponse(
             result.Entry.Index, result.LeafHash, result.Entry.ClientId, result.Entry.ReceivedAt, result.TreeSize);
 
         return result.Created
             ? TypedResults.Created($"{Prefix}/entries/{result.Entry.Index}", body)
             : TypedResults.Ok(body);
+    }
+
+    /// <summary>A 503 with <c>Retry-After</c>: no quorum or no leader for now. Retrying with the same client_id is safe.</summary>
+    private static ProblemHttpResult Unavailable(HttpContext context, string detail)
+    {
+        context.Response.Headers.RetryAfter = "1";
+        return Problem(detail, StatusCodes.Status503ServiceUnavailable);
     }
 
     internal static Results<Ok<EntriesResponse>, ProblemHttpResult> GetEntries(
@@ -171,6 +205,14 @@ public static class MerkleLogEndpoints
 
         ConsistencyProof proof = log.GetConsistencyProof(first, second);
         return TypedResults.Ok(new ConsistencyProofResponse(proof.OldSize, proof.NewSize, proof.Path));
+    }
+
+    internal static Ok<ClusterResponse> GetCluster(IReplicationStatus status, MerkleLogService log)
+    {
+        ReplicationSnapshot s = status.GetSnapshot();
+        return TypedResults.Ok(new ClusterResponse(
+            s.Mode, s.Role, s.Node, s.Leader, s.Term, s.CommitIndex, s.AppliedIndex, log.TreeSize,
+            s.Members.Select(m => new ClusterMemberResponse(m.Address, m.Status, m.IsLeader, m.IsLocal)).ToList()));
     }
 
     internal static Ok<LogInfoResponse> GetLogInfo(MerkleLogService log) =>

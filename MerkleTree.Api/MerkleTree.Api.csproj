@@ -22,6 +22,7 @@
     <ItemGroup>
       <ProjectReference Include="..\MerkleTree\MerkleTree.csproj" />
       <ProjectReference Include="..\MerkleTree.BLL\MerkleTree.BLL.csproj" />
+      <ProjectReference Include="..\MerkleTree.Raft\MerkleTree.Raft.csproj" />
     </ItemGroup>
 
 </Project>
