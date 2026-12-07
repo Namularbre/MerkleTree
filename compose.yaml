@@ -46,7 +46,22 @@ services:
     ports: ["8082:8080"]
     volumes: [merkle-data-2:/data]
 
+  # The independent auditor on :7100 (GET /v1/status, /v1/alerts, /metrics; POST /v1/audit runs a round now).
+  merkle-auditor:
+    image: merkle-auditor
+    build:
+      context: .
+      dockerfile: MerkleTree.Auditor/Dockerfile
+    environment:
+      LOG_REPLICAS: http://merkle-log-0:8080,http://merkle-log-1:8080,http://merkle-log-2:8080
+      AUDIT_INTERVAL: 5s
+      # Optional, recommended: pin the log's public key (base64, from GET /v1/log-info).
+      LOG_PUBLIC_KEY: ${MERKLE_PUBLIC_KEY:-}
+    ports: ["7100:7100"]
+    volumes: [auditor-data:/data]
+
 volumes:
+  auditor-data:
   merkle-data-0:
   merkle-data-1:
   merkle-data-2:

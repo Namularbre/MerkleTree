@@ -2,6 +2,7 @@
 #
 #   cp secret.env.example secret.env    # then fill in the two keys (see the file)
 #   docker build -t merkletree.api -f MerkleTree.Api/Dockerfile .
+#   docker build -t merkle-auditor -f MerkleTree.Auditor/Dockerfile .
 #   kubectl apply -k deploy/k8s
 #
 # To run it next to the shop, add this folder to the shop's kustomization (resources: - ../merkle-log)
@@ -18,6 +19,7 @@ labels:
 resources:
   - namespace.yaml
   - merkle-log.yaml
+  - auditor.yaml
   - network-policy.yaml
 
 # The signing key and the writer key hashes, from secret.env (never committed).
@@ -29,4 +31,6 @@ secretGenerator:
 # The image is built locally. Point this at a registry to deploy elsewhere.
 images:
   - name: merkletree.api
+    newTag: latest
+  - name: merkle-auditor
     newTag: latest
