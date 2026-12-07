@@ -8,6 +8,10 @@
 #   ./chaos.sh partition <n>   cut merkle-log-<n> off from the others (needs a CNI that enforces NetworkPolicy)
 #   ./chaos.sh heal <n>        end the partition of merkle-log-<n>
 #   ./chaos.sh drain <node>    drain a Kubernetes node: the PodDisruptionBudget keeps 2 replicas up
+#   ./chaos.sh tamper <n> [i]  edit entry i (default 0) in merkle-log-<n>'s entries.jsonl, then restart the pod:
+#                              it rebuilds a different tree, and the auditor raises an InconsistentHistory alert
+#   ./chaos.sh audit           run an audit round now and print the auditor's verdict
+#   ./chaos.sh alerts          the auditor's alert history
 set -eu
 NS=${NS:-merkle-log}
 REPLICAS=${REPLICAS:-3}
@@ -47,5 +51,15 @@ case "${1:-status}" in
   partition) kubectl -n "$NS" label pod "merkle-log-$2" merkle-log/partition=isolated --overwrite ;;
   heal) kubectl -n "$NS" label pod "merkle-log-$2" merkle-log/partition- ;;
   drain) kubectl drain "$2" --ignore-daemonsets --delete-emptydir-data ;;
-  *) sed -n '2,12p' "$0"; exit 1 ;;
+  tamper)
+    line=$(( ${3:-0} + 1 ))
+    echo "Editing entry ${3:-0} on merkle-log-$2's disk, then restarting it"
+    kubectl -n "$NS" exec "merkle-log-$2" -- sed -i "${line}s/\"text\":\"/\"text\":\"TAMPERED /" /data/entries.jsonl
+    kubectl -n "$NS" delete pod "merkle-log-$2" --wait=false ;;
+  audit)
+    kubectl -n "$NS" run "merkle-audit-$(date +%s)" --rm -i --restart=Never --image=curlimages/curl -- \
+      -s -X POST http://merkle-auditor:7100/v1/audit
+    echo ;;
+  alerts) kubectl get --raw "/api/v1/namespaces/$NS/services/merkle-auditor:7100/proxy/v1/alerts"; echo ;;
+  *) sed -n '2,16p' "$0"; exit 1 ;;
 esac

@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+    <PropertyGroup>
+        <TargetFramework>net10.0</TargetFramework>
+        <Nullable>enable</Nullable>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <DockerDefaultTargetOS>Linux</DockerDefaultTargetOS>
+    </PropertyGroup>
+
+    <!-- Only the core library: the auditor verifies the log with the public algorithms (RFC 9162) and the public key,
+         and shares no code with the server (BLL, Raft, API). That is what makes it an independent validator. -->
+    <ItemGroup>
+      <ProjectReference Include="..\MerkleTree\MerkleTree.csproj" />
+    </ItemGroup>
+
+</Project>
