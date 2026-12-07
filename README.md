@@ -19,10 +19,8 @@ An append-only, tamper-evident log built on a Merkle tree (RFC 9162 hashing, pro
 dotnet run --project MerkleTree.Api            # API reference at http://localhost:5148/scalar
 
 # Kubernetes (the target): 3 replicas kept in sync with Raft, see deploy/k8s/
-cp deploy/k8s/secret.env.example deploy/k8s/secret.env   # fill in the signing key and the writer key hash
-docker build -t merkletree.api -f MerkleTree.Api/Dockerfile .
-docker build -t merkle-auditor -f MerkleTree.Auditor/Dockerfile .
-kubectl apply -k deploy/k8s
+cp deploy/k8s/base/secret.env.example deploy/k8s/base/secret.env   # fill in the signing key and the writer key hash
+kubectl apply -k deploy/k8s/overlays/hyperv               # or overlays/rpi; images from ghcr.io, see deploy/k8s/README.md
 deploy/k8s/chaos.sh status                                # role, leader, term and size of each replica
 
 # Docker Compose, for local development: the same 3-replica cluster on :8080, :8081 and :8082

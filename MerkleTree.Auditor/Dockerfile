@@ -9,7 +9,8 @@ USER $APP_UID
 WORKDIR /app
 EXPOSE 7100
 
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+# The SDK runs on the build machine even for an arm64 image: the output is portable IL (see MerkleTree.Api/Dockerfile).
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 ARG BUILD_CONFIGURATION=Release
 WORKDIR /src
 # Only the core library and the auditor: the auditor shares no code with the server it checks.

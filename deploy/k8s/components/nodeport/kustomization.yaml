@@ -1,0 +1,6 @@
+# Used by the overlays of real clusters (VM, Raspberry Pi) to reach the API from outside.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+patches:
+  - path: service.yaml

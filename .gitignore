@@ -3,5 +3,5 @@ obj/
 /packages/
 riderModule.iml
 /_ReSharper.Caches/
-# Kubernetes secrets of the Merkle log (see deploy/k8s/secret.env.example)
-deploy/k8s/secret.env
+# Kubernetes secrets of the Merkle log (see deploy/k8s/base/secret.env.example)
+deploy/k8s/base/secret.env

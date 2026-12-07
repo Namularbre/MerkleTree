@@ -112,6 +112,11 @@ spec:
             tcpSocket: { port: http }
             initialDelaySeconds: 10
             periodSeconds: 10
+          # Requests let the scheduler spread the replicas on small nodes (Raspberry Pi); the memory limit keeps a
+          # leaking replica from starving its neighbours (.NET sizes its heap from it).
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { memory: 512Mi }
           volumeMounts:
             - name: data
               mountPath: /data

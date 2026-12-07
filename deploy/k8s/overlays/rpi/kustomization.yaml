@@ -1,0 +1,38 @@
+# The Raspberry Pi cluster (arm64, one replica per Pi when there are 3 nodes or more): the base, with the image from
+# ghcr.io, the API on port 30080 of every node, and longer Raft timeouts for slower nodes and a less steady network.
+#
+#   kubectl apply -k deploy/k8s/overlays/rpi
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../base
+
+# Same multi-arch image as the VM: each node pulls its own architecture.
+images:
+  - name: merkletree.api
+    newName: ghcr.io/namularbre/merkletree-api
+    newTag: latest
+  - name: merkle-auditor
+    newName: ghcr.io/namularbre/merkle-auditor
+    newTag: latest
+
+components:
+  - ../../components/nodeport
+
+patches:
+  # A leader is replaced after 1 to 2 s without heartbeat instead of 0.3 to 0.6 s, so that a Pi busy with GC or I/O
+  # does not trigger needless elections. Writes wait up to 10 s for a majority.
+  - target:
+      kind: StatefulSet
+      name: merkle-log
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: { name: Raft__LowerElectionTimeout, value: "1000" }
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: { name: Raft__UpperElectionTimeout, value: "2000" }
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: { name: Raft__ReplicationTimeout, value: "00:00:10" }

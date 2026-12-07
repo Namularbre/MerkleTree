@@ -1,0 +1,22 @@
+# The Hyper-V VM (amd64): the base, with the image from ghcr.io and the API reachable from Windows on port 30080
+# of the VM (http://<vm-ip>:30080/v1/sth).
+#
+#   kubectl apply -k deploy/k8s/overlays/hyperv
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../base
+
+# Built and pushed by .github/workflows/image.yml (amd64 + arm64). Prefer a fixed "sha-..." tag for the experiments:
+# the pods use imagePullPolicy IfNotPresent, so a node that already has "latest" keeps its old copy.
+images:
+  - name: merkletree.api
+    newName: ghcr.io/namularbre/merkletree-api
+    newTag: latest
+  - name: merkle-auditor
+    newName: ghcr.io/namularbre/merkle-auditor
+    newTag: latest
+
+components:
+  - ../../components/nodeport
