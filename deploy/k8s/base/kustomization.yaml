@@ -2,7 +2,8 @@
 #
 #   cp secret.env.example secret.env    # then fill in the two keys (see the file)
 #   docker build -t merkletree.api -f MerkleTree.Api/Dockerfile .
-#   kubectl apply -k deploy/k8s
+#   kubectl apply -k deploy/k8s/base          # image built locally and loaded on the nodes
+#   kubectl apply -k deploy/k8s/overlays/hyperv   # or overlays/rpi: image from ghcr.io (see ../README.md)
 #
 # To run it next to the shop, add this folder to the shop's kustomization (resources: - ../merkle-log)
 # or keep it in its own namespace as here.

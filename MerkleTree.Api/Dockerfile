@@ -7,7 +7,11 @@ WORKDIR /app
 EXPOSE 8080
 EXPOSE 3262
 
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+# The SDK runs on the machine that builds ($BUILDPLATFORM), even when the image is for another one (arm64 for the
+# Raspberry Pi cluster): the app is published as portable IL (UseAppHost=false), so no emulation is needed, and the
+# runtime image below (aspnet) is multi-arch. Build both with:
+#   docker buildx build --platform linux/amd64,linux/arm64 -f MerkleTree.Api/Dockerfile -t <registry>/merkletree-api --push .
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 ARG BUILD_CONFIGURATION=Release
 WORKDIR /src
 COPY ["MerkleTree.Api/MerkleTree.Api.csproj", "MerkleTree.Api/"]

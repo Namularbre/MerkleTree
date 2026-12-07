@@ -1,0 +1,13 @@
+# Exposes the client API on port 30080 of every node, for the demo from outside the cluster (browser, curl, auditor).
+# Reads and proofs are public; writes still need an API key.
+apiVersion: v1
+kind: Service
+metadata:
+  name: merkle-log-api
+spec:
+  type: NodePort
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      nodePort: 30080
