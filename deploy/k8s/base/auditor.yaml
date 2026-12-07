@@ -1,0 +1,91 @@
+# The independent auditor (witness): it only reads the replicas' public API, checks the signatures and the proofs,
+# compares the replicas with each other, and raises alerts (pod logs, /v1/alerts, /metrics, optional webhook).
+#
+# - Its own volume: the tree heads it has verified are the reference every later answer must extend. An auditor that
+#   forgot them after a restart would accept a rewritten log as new, so it is a StatefulSet with a PVC.
+# - Pin the log's public key with LOG_PUBLIC_KEY (raw 32-byte Ed25519 key, base64, from GET /v1/log-info). Without it,
+#   the auditor trusts the key served on its first round and pins it in its state file.
+# - It prefers a node without a replica: a validator that shares a failure domain with what it validates is less
+#   independent.
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: merkle-auditor
+spec:
+  selector:
+    app.kubernetes.io/name: merkle-auditor
+  ports:
+    - name: http
+      port: 7100
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: merkle-auditor
+spec:
+  serviceName: merkle-auditor
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: merkle-auditor
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: merkle-auditor
+    spec:
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 50
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: merkle-log
+      securityContext:
+        # The app runs as the image's non-root user (APP_UID 1654): let it write to the volume.
+        fsGroup: 1654
+      containers:
+        - name: merkle-auditor
+          image: merkle-auditor
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 7100
+          env:
+            - name: ASPNETCORE_ENVIRONMENT
+              value: Production
+            # Each replica directly (not the load-balanced Service): the point is to compare them.
+            - name: LOG_REPLICAS
+              value: http://merkle-log-0.merkle-log:8080,http://merkle-log-1.merkle-log:8080,http://merkle-log-2.merkle-log:8080
+            - name: AUDIT_INTERVAL
+              value: 10s
+            - name: DATA_DIR
+              value: /data
+            # Optional: the log's public key, pinned out of band (recommended).
+            - name: LOG_PUBLIC_KEY
+              valueFrom:
+                secretKeyRef: { name: merkle-log-keys, key: LOG_PUBLIC_KEY, optional: true }
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests: { cpu: 20m, memory: 64Mi }
+            limits: { memory: 256Mi }
+          volumeMounts:
+            - name: data
+              mountPath: /data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 128Mi

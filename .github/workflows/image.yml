@@ -1,5 +1,5 @@
-# Builds the API image for amd64 (Hyper-V VM) and arm64 (Raspberry Pi cluster) and pushes it to GitHub Container
-# Registry, so that any cluster can pull it: ghcr.io/<owner>/merkletree-api:<tag>.
+# Builds the log (merkletree-api) and auditor (merkle-auditor) images for amd64 (Hyper-V VM) and arm64 (Raspberry Pi
+# cluster) and pushes them to GitHub Container Registry, so that any cluster can pull them: ghcr.io/<owner>/<image>:<tag>.
 #
 # Tags: "latest" and "sha-<commit>" on master, "<version>" for a git tag v<version>.
 # Deploy a fixed "sha-..." tag rather than "latest": pods use imagePullPolicy IfNotPresent, so a node that already has
@@ -19,16 +19,27 @@ permissions:
   packages: write
 
 jobs:
-  build:
+  test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      - name: Run the tests
-        uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
       - run: dotnet test MerkleTree.slnx
+
+  image:
+    needs: test
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - name: merkletree-api
+            dockerfile: MerkleTree.Api/Dockerfile
+          - name: merkle-auditor
+            dockerfile: MerkleTree.Auditor/Dockerfile
+    steps:
+      - uses: actions/checkout@v4
 
       # The SDK stage runs natively (--platform=$BUILDPLATFORM); QEMU only runs the one-line RUN of the arm64 runtime stage.
       - uses: docker/setup-qemu-action@v3
@@ -45,20 +56,20 @@ jobs:
       - id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/${{ github.repository_owner }}/merkletree-api
+          images: ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=sha,prefix=sha-
             type=semver,pattern={{version}}
 
-      # Pull requests only check that the image builds, for both platforms.
+      # Pull requests only check that the images build, for both platforms.
       - uses: docker/build-push-action@v6
         with:
           context: .
-          file: MerkleTree.Api/Dockerfile
+          file: ${{ matrix.dockerfile }}
           platforms: linux/amd64,linux/arm64
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}

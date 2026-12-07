@@ -4,6 +4,8 @@
   </Folder>
   <Project Path="MerkleTree.Api.Tests/MerkleTree.Api.Tests.csproj" />
   <Project Path="MerkleTree.Api/MerkleTree.Api.csproj" />
+  <Project Path="MerkleTree.Auditor.Tests/MerkleTree.Auditor.Tests.csproj" />
+  <Project Path="MerkleTree.Auditor/MerkleTree.Auditor.csproj" />
   <Project Path="MerkleTree.BLL/MerkleTree.BLL.csproj" />
   <Project Path="MerkleTree.Raft.Tests/MerkleTree.Raft.Tests.csproj" />
   <Project Path="MerkleTree.Raft/MerkleTree.Raft.csproj" />

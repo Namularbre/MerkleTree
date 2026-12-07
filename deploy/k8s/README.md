@@ -1,23 +1,25 @@
 # Deploying the Merkle log on Kubernetes
 
-Three replicas in a StatefulSet, kept in sync with Raft (see `base/merkle-log.yaml` for the why of each setting).
+Three replicas in a StatefulSet, kept in sync with Raft (see `base/merkle-log.yaml` for the why of each setting), and
+the independent auditor that checks them (`base/auditor.yaml`).
 
 ```
 deploy/k8s/
-  base/                 the replicas, services, PodDisruptionBudget, NetworkPolicies, secret (from secret.env)
+  base/                 the replicas, the auditor, services, PodDisruptionBudget, NetworkPolicies, secret (secret.env)
   overlays/hyperv/      the Hyper-V VM (amd64): image from ghcr.io, API on NodePort 30080
   overlays/rpi/         the Raspberry Pi cluster (arm64): same, with longer Raft timeouts
   components/nodeport/  shared by the overlays
   chaos.sh              failure scenarios (status, kill-leader, partition, drain)
 ```
 
-## 1. The image
+## 1. The images
 
 `.github/workflows/image.yml` runs the tests, then builds `ghcr.io/namularbre/merkletree-api` for **amd64 and arm64**
-on every push to `master` (tags `latest` and `sha-<commit>`). Each node pulls the variant of its own architecture, so
-the VM and the Pis use the same tag.
+and `ghcr.io/namularbre/merkle-auditor` on every push to `master` (tags `latest` and `sha-<commit>`). Each node pulls
+the variant of its own architecture, so the VM and the Pis use the same tags.
 
-- The first time, make the package public (GitHub > Packages > merkletree-api > Package settings > Change visibility),
+- The first time, make both packages public (GitHub > Packages > merkletree-api / merkle-auditor > Package settings >
+  Change visibility),
   or give the cluster a pull secret:
   `kubectl -n merkle-log create secret docker-registry ghcr --docker-server=ghcr.io --docker-username=<user> --docker-password=<PAT read:packages>`
   and add `imagePullSecrets: [{ name: ghcr }]` to the pod spec.
@@ -37,6 +39,9 @@ cp deploy/k8s/base/secret.env.example deploy/k8s/base/secret.env    # git-ignore
 
 Keep the same signing key across redeployments: the tree heads already published were signed with it.
 
+Recommended: pin the log's public key in the auditor by adding `LOG_PUBLIC_KEY=<base64>` to `secret.env` (the value of
+`public_key` in `GET /v1/log-info`). Without it, the auditor trusts the key it sees on its first round.
+
 ## 3. Deploy
 
 ```sh
@@ -44,6 +49,7 @@ kubectl apply -k deploy/k8s/overlays/hyperv      # or overlays/rpi
 kubectl -n merkle-log rollout status statefulset/merkle-log
 deploy/k8s/chaos.sh status                       # one leader, two followers, same term and tree size
 curl http://<node-ip>:30080/v1/sth               # signed tree head, from outside the cluster
+kubectl -n merkle-log port-forward svc/merkle-auditor 7100   # then http://localhost:7100/v1/status and /v1/alerts
 ```
 
 What the cluster needs:
