@@ -7,8 +7,9 @@ the independent auditor that checks them (`base/auditor.yaml`).
 deploy/k8s/
   base/                 the replicas, the auditor, services, PodDisruptionBudget, NetworkPolicies, (Secret created by hand)
   overlays/hyperv/      the Hyper-V VM (amd64): image from ghcr.io, API on NodePort 30080
-  overlays/rpi/         the Raspberry Pi cluster (arm64): same, with longer Raft timeouts
-  components/nodeport/  shared by the overlays
+  overlays/rpi/         the Raspberry Pi cluster (arm64): image from ghcr.io, Traefik ingress, longer Raft timeouts
+  components/nodeport/  API on NodePort 30080 (hyperv)
+  components/ingress/   API on http://merkle.cluster.home.lan, auditor on http://merkle-auditor.cluster.home.lan (rpi)
   chaos.sh              failure scenarios (status, kill-leader, partition, drain)
 ```
 
@@ -64,7 +65,8 @@ With Argo CD (UI > New App), one application per cluster:
 
 Then **Sync**. Argo CD applies the namespace, runs the key Job, then starts the replicas and the auditor. Healthy
 means: 3 `merkle-log` pods and 1 `merkle-auditor` pod Ready. To check from outside:
-`http://<node-ip>:30080/v1/cluster` (one leader, two followers) and `http://<node-ip>:30080/v1/sth`.
+`http://merkle.cluster.home.lan/v1/cluster` (one leader, two followers), `http://merkle.cluster.home.lan/v1/sth` and
+`http://merkle-auditor.cluster.home.lan/v1/status` on the Pis; `http://<vm-ip>:30080/...` on the VM.
 
 Without Argo CD: `kubectl apply -k deploy/k8s/overlays/rpi` does the same.
 

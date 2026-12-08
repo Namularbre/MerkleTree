@@ -1,0 +1,8 @@
+# Exposes the log and the auditor through Traefik (the default ingress controller of k3s), on the cluster's wildcard
+# domain: http://merkle.cluster.home.lan and http://merkle-auditor.cluster.home.lan. Used instead of components/nodeport
+# where a NodePort may already be taken. Another domain: patch the hosts from the overlay.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+resources:
+  - ingress.yaml
