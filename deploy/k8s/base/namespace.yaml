@@ -2,3 +2,6 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: merkle-log
+  annotations:
+    # First, before the key generator (wave -2/-1) and the replicas (wave 0).
+    argocd.argoproj.io/sync-wave: "-3"

@@ -1,0 +1,106 @@
+# Generates the keys inside the cluster, on the first sync, so that nothing secret is in git and nobody runs kubectl.
+#
+# The Job creates, if they do not exist yet:
+#   - merkle-log/merkle-log-keys   MerkleLog__SigningKey (Ed25519 seed) and Auth__ApiKeys__shop (SHA-256 of the writer key)
+#   - myshop/merkle-log-writer     api-key: the writer key itself, read by the shop (deploy/k8s/myshop/web.yaml in the
+#                                  2026-dependable-systems repo); the namespace is created if the shop is not there yet
+# merkle-log-keys is written last and is the "done" marker: once it exists, later syncs change nothing, so the log keeps
+# its signing key. If it is deleted, the next sync generates a new log identity (new key pair, new writer key).
+#
+# Argo CD runs it as a Sync hook in wave -1: the replicas (wave 0) start only once the keys exist. With a plain
+# `kubectl apply -k`, it is an ordinary Job and the replicas wait in CreateContainerConfigError for a few seconds.
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: merkle-log-keygen
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+---
+# Cluster-wide because one of the two Secrets is in the shop's namespace. The rights are the minimum: create Secrets,
+# read and update only the two Secrets above by name, and create the shop's namespace. No list, no delete.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: merkle-log-keygen
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [merkle-log-keys, merkle-log-writer]
+    verbs: [get, patch, update]
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [get, create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: merkle-log-keygen
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: merkle-log-keygen
+subjects:
+  - kind: ServiceAccount
+    name: merkle-log-keygen
+    namespace: merkle-log
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: merkle-log-keygen
+  annotations:
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  backoffLimit: 4
+  template:
+    spec:
+      serviceAccountName: merkle-log-keygen
+      restartPolicy: OnFailure
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+      containers:
+        - name: keygen
+          # kubectl + coreutils, amd64 and arm64.
+          image: alpine/k8s:1.33.4
+          env:
+            - name: HOME
+              value: /tmp
+            - name: LOG_NAMESPACE
+              valueFrom: { fieldRef: { fieldPath: metadata.namespace } }
+            - name: SHOP_NAMESPACE
+              value: myshop
+          command: [sh, -euc]
+          args:
+            - |
+              set -o pipefail
+              if kubectl -n "$LOG_NAMESPACE" get secret merkle-log-keys >/dev/null 2>&1; then
+                echo "merkle-log-keys already exists: keeping the current keys."
+                exit 0
+              fi
+              signing_key=$(head -c 32 /dev/urandom | base64 | tr -d '\n')
+              writer_key=$(head -c 32 /dev/urandom | base64 | tr -d '\n')
+              writer_hash=$(printf '%s' "$writer_key" | sha256sum | cut -d' ' -f1)
+
+              kubectl get namespace "$SHOP_NAMESPACE" >/dev/null 2>&1 || kubectl create namespace "$SHOP_NAMESPACE"
+              kubectl -n "$SHOP_NAMESPACE" create secret generic merkle-log-writer \
+                --from-literal=api-key="$writer_key" --dry-run=client -o yaml | kubectl apply -f -
+
+              # Last: its existence means both Secrets are in place.
+              kubectl -n "$LOG_NAMESPACE" create secret generic merkle-log-keys \
+                --from-literal=MerkleLog__SigningKey="$signing_key" \
+                --from-literal=Auth__ApiKeys__shop="$writer_hash"
+              echo "Created merkle-log-keys in $LOG_NAMESPACE and merkle-log-writer in $SHOP_NAMESPACE."
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 128Mi }
