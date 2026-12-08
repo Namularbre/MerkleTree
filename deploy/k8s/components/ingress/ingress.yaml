@@ -1,0 +1,31 @@
+# Reads and proofs are public; writes still need an API key (X-Api-Key). HTTP only, like the shop (Traefik "web").
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: merkle-log
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: web
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: merkle.cluster.home.lan
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: merkle-log-api
+                port:
+                  name: http
+    # The auditor's status, alerts and metrics (/v1/status, /v1/alerts, /metrics).
+    - host: merkle-auditor.cluster.home.lan
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: merkle-auditor
+                port:
+                  name: http
