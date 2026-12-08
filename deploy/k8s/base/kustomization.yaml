@@ -1,6 +1,5 @@
 # The replicated Merkle log on Kubernetes: 3 replicas in a StatefulSet, kept in sync with Raft.
 #
-#   cp secret.env.example secret.env    # then fill in the two keys (see the file)
 #   docker build -t merkletree.api -f MerkleTree.Api/Dockerfile .
 #   docker build -t merkle-auditor -f MerkleTree.Auditor/Dockerfile .
 #   kubectl apply -k deploy/k8s/base              # images built locally and loaded on the nodes
@@ -19,15 +18,13 @@ labels:
 
 resources:
   - namespace.yaml
+  - keys-job.yaml
   - merkle-log.yaml
   - auditor.yaml
   - network-policy.yaml
 
-# The signing key and the writer key hashes, from secret.env (never committed).
-secretGenerator:
-  - name: merkle-log-keys
-    envs:
-      - secret.env
+# No secret in git: keys-job.yaml generates the signing key and the shop's writer key inside the cluster on the
+# first sync (Secrets merkle-log/merkle-log-keys and myshop/merkle-log-writer). Argo CD can sync this folder as is.
 
 # The image is built locally. Point this at a registry to deploy elsewhere.
 images:

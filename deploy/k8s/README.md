@@ -5,7 +5,7 @@ the independent auditor that checks them (`base/auditor.yaml`).
 
 ```
 deploy/k8s/
-  base/                 the replicas, the auditor, services, PodDisruptionBudget, NetworkPolicies, secret (secret.env)
+  base/                 the replicas, the auditor, services, PodDisruptionBudget, NetworkPolicies, (Secret created by hand)
   overlays/hyperv/      the Hyper-V VM (amd64): image from ghcr.io, API on NodePort 30080
   overlays/rpi/         the Raspberry Pi cluster (arm64): same, with longer Raft timeouts
   components/nodeport/  shared by the overlays
@@ -28,29 +28,45 @@ the variant of its own architecture, so the VM and the Pis use the same tags.
 
 To build by hand instead: `docker buildx build --platform linux/amd64,linux/arm64 -f MerkleTree.Api/Dockerfile -t ghcr.io/namularbre/merkletree-api:dev --push .`
 
-## 2. The secrets
+## 2. The keys (nothing to do)
 
-```sh
-cp deploy/k8s/base/secret.env.example deploy/k8s/base/secret.env    # git-ignored
-# MerkleLog__SigningKey=$(openssl rand -base64 32)
-# KEY=$(openssl rand -base64 32)   -> give KEY to the writer (shop, chaos.sh write)
-# Auth__ApiKeys__shop=$(printf '%s' "$KEY" | sha256sum | cut -d' ' -f1)
-```
+No key is in git and nothing is run by hand: `base/keys-job.yaml` is a Job that Argo CD runs on the first sync
+(Sync hook, wave -1, before the replicas). It creates, only if they do not exist yet:
 
-Keep the same signing key across redeployments: the tree heads already published were signed with it.
+| Secret | Namespace | Content | Read by |
+|---|---|---|---|
+| `merkle-log-keys` | `merkle-log` | `MerkleLog__SigningKey` (Ed25519 seed), `Auth__ApiKeys__shop` (SHA-256 of the writer key) | the replicas |
+| `merkle-log-writer` | `myshop` | `api-key` (the writer key itself) | the shop (`web.yaml`, `MerkleLog__ApiKey`) |
 
-Recommended: pin the log's public key in the auditor by adding `LOG_PUBLIC_KEY=<base64>` to `secret.env` (the value of
-`public_key` in `GET /v1/log-info`). Without it, the auditor trusts the key it sees on its first round.
+The shop's namespace is created if the shop is not deployed yet. Later syncs see `merkle-log-keys` and change nothing,
+so the log keeps its signing key. The keys never leave the cluster.
+
+- **If the shop was synced before the log:** its pods started without the key (the log answers 401, the logs wait in
+  their buffer). In Argo CD, open the shop's application, click the `web` StatefulSet, then **Restart**.
+- **New keys** (new log identity): delete the Secret `merkle-log-keys` in Argo CD (resource > Delete), then **Sync**
+  the log, then **Restart** `merkle-log`, `merkle-auditor` and the shop's `web`. The auditor will raise a key-change
+  alert: expected, since every tree head signed with the old key can no longer be checked against the new one.
+- The auditor pins the log's public key on its first round (it is not set in a Secret, because deriving it needs a
+  tool the Job image lacks). It runs seconds after the keys are created, inside the cluster, so the window is small.
+- Security trade-off: the Job's ClusterRole can create Secrets in any namespace, and read or update only the two
+  Secrets above by name. It is needed because one Secret is in the shop's namespace.
 
 ## 3. Deploy
 
-```sh
-kubectl apply -k deploy/k8s/overlays/hyperv      # or overlays/rpi
-kubectl -n merkle-log rollout status statefulset/merkle-log
-deploy/k8s/chaos.sh status                       # one leader, two followers, same term and tree size
-curl http://<node-ip>:30080/v1/sth               # signed tree head, from outside the cluster
-kubectl -n merkle-log port-forward svc/merkle-auditor 7100   # then http://localhost:7100/v1/status and /v1/alerts
-```
+With Argo CD (UI > New App), one application per cluster:
+
+| Field | Value |
+|---|---|
+| Repository URL | `https://github.com/Namularbre/MerkleTree.git`, revision `master` |
+| Path | `deploy/k8s/overlays/rpi` (or `deploy/k8s/overlays/hyperv`) |
+| Cluster / Namespace | the cluster, `merkle-log` |
+| Sync policy | Manual or Automatic; no sync option needed (the namespace is in the manifests) |
+
+Then **Sync**. Argo CD applies the namespace, runs the key Job, then starts the replicas and the auditor. Healthy
+means: 3 `merkle-log` pods and 1 `merkle-auditor` pod Ready. To check from outside:
+`http://<node-ip>:30080/v1/cluster` (one leader, two followers) and `http://<node-ip>:30080/v1/sth`.
+
+Without Argo CD: `kubectl apply -k deploy/k8s/overlays/rpi` does the same.
 
 What the cluster needs:
 
