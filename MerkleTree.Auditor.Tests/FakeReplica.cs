@@ -80,12 +80,16 @@ internal sealed class FakeReplica : ILogClient, IDisposable
         return Task.FromResult(Serve((int)index));
     }
 
+    /// <summary>Entries served by <see cref="GetEntriesAsync"/> so far (what a full audit downloads).</summary>
+    public long EntriesServed { get; private set; }
+
     public Task<IReadOnlyList<RemoteEntry>> GetEntriesAsync(long start, long end, CancellationToken cancellationToken)
     {
         ThrowIfDown();
         // Pages of 3, to exercise paging.
         long last = Math.Min(Math.Min(end, _log.Count - 1), start + 2);
         IReadOnlyList<RemoteEntry> page = [.. Enumerable.Range((int)start, (int)(last - start + 1)).Select(Serve)];
+        EntriesServed += page.Count;
         return Task.FromResult(page);
     }
 
