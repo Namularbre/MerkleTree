@@ -76,7 +76,8 @@ spec:
             initialDelaySeconds: 5
             periodSeconds: 10
           resources:
-            requests: { cpu: 20m, memory: 64Mi }
+            # Measured after the full audit was spread over rounds: about 100Mi on average, 112Mi at most.
+            requests: { cpu: 20m, memory: 128Mi }
             limits: { memory: 256Mi }
           volumeMounts:
             - name: data
