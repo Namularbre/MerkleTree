@@ -42,6 +42,14 @@ public sealed class AuditorOptions
     /// </summary>
     public int FullAuditEvery { get; set; } = 30;
 
+    /// <summary>
+    /// Entries a full audit downloads and re-hashes per replica in one round. A pass over a large log is spread over
+    /// several rounds instead of running in one burst, which keeps the auditor's CPU flat (it used to peak every
+    /// <see cref="FullAuditEvery"/> rounds). The pass still checks every entry against the tree head signed when it
+    /// started. 0 removes the limit: the whole pass runs in one round.
+    /// </summary>
+    public int FullAuditEntriesPerRound { get; set; } = 2000;
+
     /// <summary>Rounds a replica may stay behind the most advanced one without progressing before it is reported.</summary>
     public int StaleAfterRounds { get; set; } = 3;
 
@@ -116,6 +124,7 @@ public sealed class AuditorOptions
 
         if (InclusionSamples < 0) yield return "InclusionSamples must be >= 0.";
         if (FullAuditEvery < 0) yield return "FullAuditEvery must be >= 0.";
+        if (FullAuditEntriesPerRound < 0) yield return "FullAuditEntriesPerRound must be >= 0.";
         if (StaleAfterRounds < 1) yield return "StaleAfterRounds must be >= 1.";
         if (MaxAlerts < 1) yield return "MaxAlerts must be >= 1.";
 

@@ -275,6 +275,64 @@ public sealed class LogAuditorTests : IDisposable
         Assert.Contains("Full audit", finding.Message);
     }
 
+    [Fact]
+    public async Task FullAudit_IsSpreadOverRounds_AndChecksTheTreeHeadSignedWhenItStarted()
+    {
+        LogAuditor auditor = NewAuditor(o => { o.InclusionSamples = 0; o.FullAuditEvery = 100; o.FullAuditEntriesPerRound = 4; });
+        _cluster.Append(10);
+
+        AuditReport first = await Round(auditor);
+        Assert.All(first.Replicas, r => Assert.False(r.FullAudit));
+        Assert.All(first.Replicas, r => Assert.Equal(4, r.EntriesChecked));
+        Assert.All(_cluster.Replicas, r => Assert.Equal(4, r.EntriesServed));
+
+        // The log keeps growing during the pass: the pass still ends at the 10 entries of the head it started from.
+        _cluster.Append(5);
+        AuditReport second = await Round(auditor);
+        Assert.All(second.Replicas, r => Assert.False(r.FullAudit));
+
+        AuditReport third = await Round(auditor);
+        Assert.Equal("ok", third.Status);
+        Assert.All(third.Replicas, r => Assert.True(r.FullAudit));
+        Assert.All(third.Replicas, r => Assert.Equal(2, r.EntriesChecked));
+        Assert.All(_cluster.Replicas, r => Assert.Equal(10, r.EntriesServed));
+
+        // No new pass before the next due round.
+        Assert.All((await Round(auditor)).Replicas, r => Assert.Equal(0, r.EntriesChecked));
+    }
+
+    [Fact]
+    public async Task FullAudit_SpreadOverRounds_StillFindsATamperedEntry()
+    {
+        LogAuditor auditor = NewAuditor(o => { o.InclusionSamples = 0; o.FullAuditEvery = 100; o.FullAuditEntriesPerRound = 4; });
+        _cluster.Append(11);
+        _cluster[1].ServeEntry = e => e.Entry.Index == 9 ? e with { Entry = e.Entry with { Text = "edited" } } : e;
+
+        Assert.Equal("ok", (await Round(auditor)).Status);
+        Assert.Equal("ok", (await Round(auditor)).Status);
+        AuditReport third = await Round(auditor);
+
+        Finding finding = Assert.Single(third.Of(FindingKind.EntryTampered));
+        Assert.Equal(_cluster[1].Name, finding.Replica);
+        Assert.Contains("entry 9", finding.Message);
+    }
+
+    [Fact]
+    public async Task FullAudit_ResumesAfterTheReplicaWasUnreachable()
+    {
+        LogAuditor auditor = NewAuditor(o => { o.InclusionSamples = 0; o.FullAuditEvery = 100; o.FullAuditEntriesPerRound = 4; });
+        _cluster.Append(8);
+
+        await Round(auditor);
+        _cluster[0].Down = true;
+        await Round(auditor);
+        _cluster[0].Down = false;
+        AuditReport third = await Round(auditor);
+
+        Assert.True(third.Replicas[0].FullAudit);
+        Assert.Equal(8, _cluster[0].EntriesServed);
+    }
+
     // ---------- Replicas compared with each other ----------
 
     [Fact]

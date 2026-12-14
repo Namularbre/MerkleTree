@@ -5,6 +5,10 @@
         <Nullable>enable</Nullable>
         <ImplicitUsings>enable</ImplicitUsings>
         <DockerDefaultTargetOS>Linux</DockerDefaultTargetOS>
+        <!-- A background worker with a 20m CPU request: the workstation GC keeps one small heap instead of one heap per
+             core of the node (server GC, the ASP.NET default), which is what made the pod use twice its memory request. -->
+        <ServerGarbageCollection>false</ServerGarbageCollection>
+        <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
     </PropertyGroup>
 
     <!-- Only the core library: the auditor verifies the log with the public algorithms (RFC 9162) and the public key,

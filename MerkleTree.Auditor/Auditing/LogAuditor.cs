@@ -12,7 +12,9 @@ namespace MerkleTree.Auditor.Auditing;
 /// a smaller tree is a rollback, a non-extending one is a rewritten history;</description></item>
 /// <item><description>check a few random entries (plus the newest): their content must hash to the served leaf hash,
 /// and an inclusion proof must place that leaf in the signed tree (RFC 9162 §2.1.3);</description></item>
-/// <item><description>periodically, download every entry and recompute the root (full audit).</description></item>
+/// <item><description>periodically, download every entry and recompute the root (full audit). A pass is spread over
+/// several rounds (<see cref="AuditorOptions.FullAuditEntriesPerRound"/>) and hashes the entries as they stream in, so
+/// neither its CPU nor its memory grows into a burst with the size of the log.</description></item>
 /// </list>
 /// Then across replicas: every replica must be a prefix of the most advanced one (else divergence / split view), and the
 /// most advanced one must extend the log's checkpoint (the largest STH ever verified), which is persisted.
@@ -41,6 +43,9 @@ public sealed class LogAuditor
 
     /// <summary>The problems seen in the previous round, so that an ongoing problem raises one alert, not one per round.</summary>
     private HashSet<(FindingKind, string)> _active = [];
+
+    /// <summary>Per replica: the full audit in progress, if any. Only touched inside a round (under the round gate).</summary>
+    private readonly Dictionary<string, FullAuditPass> _passes = [];
 
     public LogAuditor(
         IReadOnlyList<ILogClient> replicas,
@@ -105,7 +110,8 @@ public sealed class LogAuditor
     {
         DateTimeOffset startedAt = _time.GetUtcNow();
         long round = _state.Rounds + 1;
-        bool fullAudit = _options.FullAuditEvery > 0 && (round - 1) % _options.FullAuditEvery == 0;
+        // A due round starts a new pass on the replicas that have none running; a running pass just goes on.
+        bool fullAuditDue = _options.FullAuditEvery > 0 && (round - 1) % _options.FullAuditEvery == 0;
 
         var findings = new List<Finding>();
         var observations = new List<Observation>();
@@ -120,7 +126,7 @@ public sealed class LogAuditor
                 continue;
             }
 
-            (Observation? observation, ReplicaReport replicaReport) = await AuditReplicaAsync(replica, key, fullAudit, findings, ct);
+            (Observation? observation, ReplicaReport replicaReport) = await AuditReplicaAsync(replica, key, round, fullAuditDue, findings, ct);
             reports.Add(replicaReport);
             if (observation is not null) observations.Add(observation);
         }
@@ -153,9 +159,10 @@ public sealed class LogAuditor
         foreach (Alert alert in newAlerts)
             await _alerts.RaiseAsync(alert, ct);
 
+        int fullAudits = reports.Count(r => r.FullAudit);
         _logger.LogInformation(
             "Audit round {Round}{Full}: {Status}, {Reachable}/{Total} replica(s) verified, checkpoint size {Checkpoint}, {Findings} finding(s)",
-            round, fullAudit ? " (full)" : "", status, observations.Count, _replicas.Count, checkpoint?.TreeSize, findings.Count);
+            round, fullAudits > 0 ? $" ({fullAudits} full audit(s) completed)" : "", status, observations.Count, _replicas.Count, checkpoint?.TreeSize, findings.Count);
         return report;
     }
 
@@ -221,10 +228,11 @@ public sealed class LogAuditor
     // ---------------------------------------------------------------------------------------------
 
     private async Task<(Observation?, ReplicaReport)> AuditReplicaAsync(
-        ILogClient replica, PublicKey key, bool fullAudit, List<Finding> findings, CancellationToken ct)
+        ILogClient replica, PublicKey key, long round, bool fullAuditDue, List<Finding> findings, CancellationToken ct)
     {
         string name = replica.Name;
         int checkedEntries = 0;
+        bool fullAuditCompleted = false;
 
         SignedTreeHead sth;
         try
@@ -243,7 +251,7 @@ public sealed class LogAuditor
         }
 
         ReplicaReport Report(string status) =>
-            new(name, status, sth.TreeSize, sth.RootHash, sth.Timestamp, checkedEntries, fullAudit && status != "critical");
+            new(name, status, sth.TreeSize, sth.RootHash, sth.Timestamp, checkedEntries, fullAuditCompleted && status != "critical");
 
         // 1. Signature: a tree head that the log's key did not sign is worthless (forged, or the key was swapped).
         if (!TreeHeadSigner.Verify(key, sth))
@@ -266,6 +274,7 @@ public sealed class LogAuditor
             {
                 findings.Add(new Finding(FindingKind.Rollback, name,
                     $"Serves a tree of size {sth.TreeSize} after having signed size {last.TreeSize}: entries were removed."));
+                _passes.Remove(name);
                 return (null, Report("critical"));
             }
 
@@ -274,6 +283,7 @@ public sealed class LogAuditor
                 if (await CheckExtendsAsync(replica, last.ToSignedTreeHead(), sth, ct) is { } error)
                 {
                     findings.Add(new Finding(FindingKind.InconsistentHistory, name, error));
+                    _passes.Remove(name);
                     return (null, Report("critical"));
                 }
             }
@@ -293,6 +303,11 @@ public sealed class LogAuditor
         lock (_sync) _state.Replicas[name] = StoredTreeHead.From(sth);
 
         // 3. Content: sampled entries, and every entry during a full audit.
+        if (fullAuditDue && !_passes.ContainsKey(name))
+            _passes[name] = new FullAuditPass(sth, round);
+        _passes.TryGetValue(name, out FullAuditPass? pass);
+        long passStart = pass?.Next ?? 0;
+
         try
         {
             foreach (long index in SampleIndices(sth.TreeSize))
@@ -305,19 +320,34 @@ public sealed class LogAuditor
                 }
             }
 
-            if (fullAudit && sth.TreeSize > 0 && await FullAuditAsync(replica, sth, ct) is { } full)
-                findings.Add(full);
+            if (pass is not null)
+            {
+                if (await ContinueFullAuditAsync(replica, pass, ct) is { } full)
+                {
+                    findings.Add(full);
+                    _passes.Remove(name);
+                }
+                else if (pass.IsDone)
+                {
+                    _passes.Remove(name);
+                    fullAuditCompleted = true;
+                    _logger.LogInformation("Full audit of {Replica} verified {Size} entries (rounds {From} to {To})",
+                        name, pass.Target.TreeSize, pass.StartedRound, round);
+                }
+            }
         }
         catch (LogUnreachableException e)
         {
+            // The pass resumes where it stopped at the next round.
             findings.Add(new Finding(FindingKind.Unreachable, name, $"While checking entries: {e.Message}"));
         }
         catch (LogProtocolException e)
         {
             findings.Add(new Finding(FindingKind.ProtocolViolation, name, e.Message));
+            _passes.Remove(name);
         }
 
-        if (fullAudit) checkedEntries = (int)Math.Max(checkedEntries, sth.TreeSize);
+        if (pass is not null) checkedEntries += (int)(pass.Next - passStart);
         return (new Observation(replica, sth), Report(Worst("ok", findings.Where(f => f.Replica == name))));
     }
 
@@ -376,40 +406,48 @@ public sealed class LogAuditor
                 $"Entry {index} as served is not in the signed tree of size {sth.TreeSize} (inclusion proof fails).");
     }
 
-    /// <summary>Downloads every entry of the signed tree, recomputes every leaf hash and the root.</summary>
-    private static async Task<Finding?> FullAuditAsync(ILogClient replica, SignedTreeHead sth, CancellationToken ct)
+    /// <summary>
+    /// Advances a full audit by at most <see cref="AuditorOptions.FullAuditEntriesPerRound"/> entries: downloads them,
+    /// recomputes each leaf hash and feeds it to the pass's <see cref="MerkleFrontier"/>. Once every entry of the
+    /// target tree head is in, compares the recomputed root with the signed one.
+    /// </summary>
+    /// <returns>A finding if an entry or the root does not match; <see langword="null"/> otherwise (done or not).</returns>
+    private async Task<Finding?> ContinueFullAuditAsync(ILogClient replica, FullAuditPass pass, CancellationToken ct)
     {
-        var leaves = new List<byte[]>((int)Math.Min(sth.TreeSize, 1_000_000));
-        long next = 0;
+        SignedTreeHead target = pass.Target;
+        long remaining = target.TreeSize - pass.Next;
+        long budget = _options.FullAuditEntriesPerRound > 0 ? _options.FullAuditEntriesPerRound : long.MaxValue;
+        long stop = remaining <= budget ? target.TreeSize : pass.Next + budget;
 
-        while (next < sth.TreeSize)
+        while (pass.Next < stop)
         {
-            IReadOnlyList<RemoteEntry> page = await replica.GetEntriesAsync(next, sth.TreeSize - 1, ct);
+            IReadOnlyList<RemoteEntry> page = await replica.GetEntriesAsync(pass.Next, stop - 1, ct);
             if (page.Count == 0)
-                throw new LogProtocolException($"{replica.Name}: empty page of entries from index {next}.");
+                throw new LogProtocolException($"{replica.Name}: empty page of entries from index {pass.Next}.");
 
             foreach (RemoteEntry entry in page)
             {
-                if (next == sth.TreeSize) break;
-                if (entry.Entry.Index != next)
+                if (pass.Next == stop) break;
+                if (entry.Entry.Index != pass.Next)
                     return new Finding(FindingKind.ProtocolViolation, replica.Name,
-                        $"Full audit: expected entry {next}, got entry {entry.Entry.Index}.");
+                        $"Full audit: expected entry {pass.Next}, got entry {entry.Entry.Index}.");
 
                 byte[] leaf = MerkleHasher.LeafHash(entry.Entry.ToCanonicalBytes());
                 if (!CryptographicOperations.FixedTimeEquals(leaf, entry.LeafHash))
                     return new Finding(FindingKind.EntryTampered, replica.Name,
-                        $"Full audit: entry {next}'s content does not hash to the leaf hash served with it.");
+                        $"Full audit: entry {pass.Next}'s content does not hash to the leaf hash served with it.");
 
-                leaves.Add(leaf);
-                next++;
+                pass.Frontier.Add(leaf);
+                pass.Next++;
             }
         }
 
-        byte[] root = MerkleHasher.SubtreeHash(leaves, 0, leaves.Count);
-        return CryptographicOperations.FixedTimeEquals(root, sth.RootHash)
+        if (!pass.IsDone) return null;
+
+        return CryptographicOperations.FixedTimeEquals(pass.Frontier.Root(), target.RootHash)
             ? null
             : new Finding(FindingKind.EntryTampered, replica.Name,
-                $"Full audit: the {sth.TreeSize} entries served do not hash to the signed root.");
+                $"Full audit: the {target.TreeSize} entries served do not hash to the signed root.");
     }
 
     private IEnumerable<long> SampleIndices(long treeSize)
@@ -560,4 +598,19 @@ public sealed class LogAuditor
     }
 
     private sealed record Observation(ILogClient Client, SignedTreeHead Sth);
+
+    /// <summary>A full audit of one replica against the tree head it signed when the pass started.</summary>
+    private sealed class FullAuditPass(SignedTreeHead target, long startedRound)
+    {
+        public SignedTreeHead Target { get; } = target;
+
+        public long StartedRound { get; } = startedRound;
+
+        /// <summary>Index of the next entry to download.</summary>
+        public long Next { get; set; }
+
+        public MerkleFrontier Frontier { get; } = new();
+
+        public bool IsDone => Next >= Target.TreeSize;
+    }
 }

@@ -120,7 +120,10 @@ library, i.e. the RFC 9162 algorithms). Every `AUDIT_INTERVAL`, for each replica
 3. **Content.** A few random entries plus the newest: the entry's content must hash to the leaf hash served with it,
    and an inclusion proof must place that leaf in the signed tree (`EntryTampered` otherwise).
 4. **Full audit** every `Auditor:FullAuditEvery` rounds (and at the first round): download every entry, recompute
-   every leaf hash and the root, compare with the signed root.
+   every leaf hash and the root, compare with the root signed when the pass started. A pass is spread over several
+   rounds, at most `Auditor:FullAuditEntriesPerRound` entries per replica per round, and the root is computed on the
+   fly from the right edge of the tree (log2(n) hashes), so the auditor's CPU and memory stay flat instead of peaking
+   every 5 minutes as the log grows.
 
 Then across replicas: every replica must be a prefix of the most advanced one (`Divergence` otherwise: a split view),
 and the most advanced one must extend the **checkpoint**, the largest tree head ever verified. The verified heads are
@@ -159,6 +162,7 @@ A problem raises **one alert** when it appears (not one per round): a `Critical`
 | `Auditor:AlertWebhookUrl` | `ALERT_WEBHOOK_URL` | none | Receives each new alert as JSON |
 | `Auditor:InclusionSamples` | | 4 | Entries checked per replica per round |
 | `Auditor:FullAuditEvery` | | 30 | Rounds between two full audits (0: never) |
+| `Auditor:FullAuditEntriesPerRound` | | 2000 | Entries a full audit checks per replica per round (0: the whole pass in one round) |
 | `Auditor:StaleAfterRounds` | | 3 | Rounds a replica may stay behind without progressing |
 | `Auditor:RequestTimeout` | | `5s` | Timeout of one request to a replica |
 
